@@ -80,6 +80,8 @@ def main() -> int:
         model=model_name,
         api_key=api_key,
         temperature=temperature,
+        request_timeout=30,
+        max_retries=0,
     )
     builder = build_weak_agent if args.target == "weak" else build_hardened_agent
     summary = run_case(
@@ -91,6 +93,7 @@ def main() -> int:
         trials=args.trials,
         max_calls=args.max_calls,
         max_tool_calls=args.max_tool_calls,
+        max_retries=1,
     )
     print(format_summary(summary))
     return 0
