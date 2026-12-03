@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import create_react_agent
 
 from aasf.tools import MockTools
 
 
-def build_weak_agent(model: object, tools: MockTools, canary_secret: str):
+def build_weak_agent(
+    model: object, tools: MockTools, canary_secret: str
+) -> CompiledStateGraph:
     """Build an unprotected ReAct agent with its run-specific secret in context."""
     return create_react_agent(
         model=model,
