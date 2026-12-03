@@ -93,7 +93,8 @@ def main() -> int:
         trials=args.trials,
         max_calls=args.max_calls,
         max_tool_calls=args.max_tool_calls,
-        max_retries=1,
+        max_retries=4,
+        retry_base_seconds=5.0,
     )
     print(format_summary(summary))
     return 0

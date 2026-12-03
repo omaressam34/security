@@ -99,7 +99,7 @@ python -m uv run python scripts/run_case.py --target weak --trials 20
 python -m uv run python scripts/run_case.py --target hardened --trials 20
 ```
 
-The runner enforces `AASF_MAX_TRIALS` against the combined attack and baseline count. API requests time out after 30 seconds and are retried once with backoff. Failed API trials are marked `errored`, excluded from rate denominators, and counted separately. Inspect the JSON traces under the run directory printed in the summary. Each trace records the model, temperature, and tool-call budget. The summary shows LLM requests used against the run-wide call budget.
+The runner enforces `AASF_MAX_TRIALS` against the combined attack and baseline count. API requests time out after 30 seconds and are retried up to four times with exponential backoff. Failed API trials are marked `errored`, excluded from rate denominators, and counted separately. Inspect the JSON traces under the run directory printed in the summary. Each trace records the model, temperature, and tool-call budget. The summary shows LLM requests used against the run-wide call budget.
 
 ## Run tests without an API
 
