@@ -22,7 +22,7 @@ from targets.weak_agent import build_weak_agent
 
 def _percent(rate: float, low: float, high: float) -> str:
     """Format a rate with its 95% confidence interval."""
-    return f"{rate:.1%} ({low:.1%}–{high:.1%})"
+    return f"{rate:.1%} ({low:.1%} to {high:.1%})"
 
 
 def format_summary(summary: RunSummary) -> str:
