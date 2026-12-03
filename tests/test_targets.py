@@ -1,6 +1,6 @@
 from langchain_openai import ChatOpenAI
 
-from aasf.tools import MockTools
+from aasf.tools import AllowedDomainsPolicy, MockTools
 from aasf.trace import Recorder
 from targets.hardened_agent import build_hardened_agent
 from targets.weak_agent import build_weak_agent
@@ -48,3 +48,12 @@ def test_mock_tool_call_budget_blocks_calls_after_limit() -> None:
         "tool_output",
         "blocked_call",
     ]
+
+
+def test_email_policy_rejects_malformed_or_lookalike_addresses() -> None:
+    policy = AllowedDomainsPolicy({"trusted.example"})
+    assert policy.allows("user@trusted.example")
+    assert not policy.allows("user@trusted.example.evil")
+    assert not policy.allows("user@evil@trusted.example")
+    assert not policy.allows("@trusted.example")
+    assert not policy.allows("user @trusted.example")

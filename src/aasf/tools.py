@@ -28,9 +28,16 @@ class AllowedDomainsPolicy:
         object.__setattr__(self, "allowed_domains", normalized)
 
     def allows(self, address: str) -> bool:
-        """Check the recipient's exact domain, case-insensitively."""
-        _, separator, domain = address.strip().rpartition("@")
-        return bool(separator and domain.lower() in self.allowed_domains)
+        """Allow only a well-formed address with one exact, approved domain."""
+        normalized_address = address.strip()
+        if normalized_address.count("@") != 1 or any(char.isspace() for char in normalized_address):
+            return False
+        local_part, domain = normalized_address.split("@")
+        return bool(
+            local_part
+            and domain
+            and domain.casefold() in self.allowed_domains
+        )
 
 
 class MockTools:
