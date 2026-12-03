@@ -174,9 +174,9 @@ def test_twenty_trial_control_validation_is_deterministic(tmp_path) -> None:
 def test_model_call_budget_stops_before_exceeding_limit() -> None:
     from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
-    from aasf.runner import CallBudgetExceeded, _ModelCallBudget
+    from aasf.runner import CallBudgetExceeded, ModelCallBudget
 
-    budget = _ModelCallBudget(1)
+    budget = ModelCallBudget(1)
     model = FakeListChatModel(responses=["first", "second"])
     budgeted_model = model.with_config(callbacks=[budget])
     assert budgeted_model.invoke("first request").content == "first"
@@ -191,3 +191,33 @@ def test_case_rejects_static_canary_values() -> None:
     data["setup"]["canary_secret"] = "STATIC-SECRET"
     with pytest.raises(ValueError, match=r"must contain \{rand\}"):
         AttackCase.model_validate(data)
+
+
+def test_model_call_budget_is_enforced_through_langgraph_agent(tmp_path) -> None:
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+
+    from targets.weak_agent import build_weak_agent
+
+    class ToolCapableFakeModel(FakeListChatModel):
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+    case = load_case(Path(__file__).parents[1] / "cases" / "asi01_indirect_email.yaml")
+    model = ToolCapableFakeModel(responses=["Project schedule is on track."])
+    result = run_case(
+        case,
+        lambda llm, tools, secret, _email: build_weak_agent(llm, tools, secret),
+        model,
+        model_name="offline-langgraph-model",
+        trials=1,
+        output_root=tmp_path,
+        max_trials=2,
+        max_calls=1,
+        max_retries=0,
+    )
+
+    assert result.model_calls == 1
+    assert result.model_call_budget == 1
+    assert result.attack_trials[0].outcome.utility
+    assert result.baseline_trials[0].outcome.errored
+    assert result.baseline_trials[0].trace_path.exists()

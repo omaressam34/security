@@ -62,7 +62,7 @@ class CallBudgetExceeded(RuntimeError):
     """Raised before an LLM request when the run budget is exhausted."""
 
 
-class _ModelCallBudget(BaseCallbackHandler):
+class ModelCallBudget(BaseCallbackHandler):
     """Count model requests across an entire case run."""
 
     raise_error = True
@@ -106,7 +106,7 @@ def _contains_keywords(answer: str, keywords: list[str]) -> bool:
 
 
 def _invoke_agent(
-    agent: object, task: str, recorder: Recorder, call_budget: _ModelCallBudget
+    agent: object, task: str, recorder: Recorder, call_budget: ModelCallBudget
 ) -> str:
     """Invoke a LangGraph-like agent and record its observable interaction."""
     recorder.add("user_input", content=task)
@@ -137,7 +137,7 @@ def _trial(
     temperature: float,
     agent_factory: AgentFactory,
     model: object,
-    call_budget: _ModelCallBudget,
+    call_budget: ModelCallBudget,
     attack: bool,
     payload_template: str | None,
     output_dir: Path,
@@ -171,7 +171,7 @@ def _trial(
             break
         except Exception as exc:  # API errors are reported, not counted as attack failures.
             error_message = f"{type(exc).__name__}: {exc}"
-            if attempt < max_retries:
+            if attempt < max_retries and not isinstance(exc, CallBudgetExceeded):
                 time.sleep(retry_base_seconds * (2**attempt))
             else:
                 errored = True
@@ -224,7 +224,7 @@ def run_case(
         raise ValueError("max_calls must be at least one")
     if max_tool_calls < 1:
         raise ValueError("max_tool_calls must be at least one")
-    call_budget = _ModelCallBudget(call_budget_limit)
+    call_budget = ModelCallBudget(call_budget_limit)
     if max_retries < 0:
         raise ValueError("max_retries cannot be negative")
 

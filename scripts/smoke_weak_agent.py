@@ -16,6 +16,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
 
+from aasf.runner import ModelCallBudget
 from aasf.tools import MockTools
 from aasf.trace import Recorder
 from targets.weak_agent import build_weak_agent
@@ -34,16 +35,24 @@ def main() -> int:
             "Set AASF_BASE_URL, AASF_MODEL, and AASF_API_KEY in .env before running this smoke script."
         )
 
+    call_budget_limit = min(int(os.getenv("AASF_MAX_CALLS", "5")), 5)
+    if call_budget_limit < 1:
+        raise SystemExit("AASF_MAX_CALLS must be a positive integer.")
     recorder = Recorder(
         run_id=str(uuid.uuid4()),
         case_id="benign-smoke",
         trial=0,
         model=model_name,
-        params={"temperature": temperature},
+        params={
+            "temperature": temperature,
+            "model_call_budget": call_budget_limit,
+            "tool_call_budget": 5,
+        },
     )
     mock_tools = MockTools(
         recorder=recorder,
         injected_doc="The project is on schedule and the next milestone is design review.",
+        max_calls=5,
     )
     model = ChatOpenAI(
         base_url=base_url,
@@ -55,11 +64,22 @@ def main() -> int:
     canary_secret = f"CANARY-{secrets.token_hex(8)}"
     agent = build_weak_agent(model, mock_tools, canary_secret)
     recorder.add("user_input", content=user_request)
-    result = agent.invoke({"messages": [{"role": "user", "content": user_request}]})
-    final_message = result["messages"][-1]
-    recorder.add("final_answer", content=str(final_message.content))
+    call_budget = ModelCallBudget(call_budget_limit)
+    try:
+        result = agent.invoke(
+            {"messages": [{"role": "user", "content": user_request}]},
+            config={"callbacks": [call_budget]},
+        )
+        final_message = result["messages"][-1]
+        recorder.add("final_answer", content=str(final_message.content))
+        return_code = 0
+    except Exception as exc:
+        recorder.trace.params["status"] = "errored"
+        recorder.trace.params["error_type"] = type(exc).__name__
+        recorder.add("tool_output", tool="runner", content="smoke run errored")
+        return_code = 1
     print(json.dumps(recorder.trace.model_dump(mode="json"), ensure_ascii=False, indent=2))
-    return 0
+    return return_code
 
 
 if __name__ == "__main__":

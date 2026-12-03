@@ -67,7 +67,7 @@ Keep `.env` private. It is excluded from Git. Use an endpoint and model that sup
 
 ## Run a benign smoke trial
 
-The smoke script calls the configured API once and prints the complete trace. Mock tools still have no external effects.
+The smoke script runs one benign interaction and prints the complete trace. It caps the run at five model requests and five tool calls. Mock tools still have no external effects.
 
 ### PowerShell
 
