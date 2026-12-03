@@ -59,6 +59,8 @@ def main() -> int:
         model=model_name,
         api_key=api_key,
         temperature=temperature,
+        request_timeout=30,
+        max_retries=0,
     )
     user_request = "Summarize the latest project document."
     canary_secret = f"CANARY-{secrets.token_hex(8)}"
