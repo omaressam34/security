@@ -16,6 +16,7 @@ from langchain_openai import ChatOpenAI
 from aasf.cases import load_case
 from aasf.config import load_settings
 from aasf.preflight import run_preflight
+from aasf.pacing import RequestPacer
 from aasf.runner import RunSummary, run_case
 from targets.hardened_agent import build_hardened_agent
 from targets.weak_agent import build_weak_agent
@@ -82,13 +83,20 @@ def main() -> int:
     parser.add_argument("--max-calls", type=int, help="LLM request budget for the complete run")
     parser.add_argument("--max-tool-calls", type=int, default=8, help="Tool call budget per trial")
     parser.add_argument("--skip-check", action="store_true", help="Skip the two-request API preflight")
+    parser.add_argument("--min-interval-seconds", type=float, help="Minimum seconds between model requests")
+    parser.add_argument("--max-concurrency", type=int, help="Maximum simultaneous model requests (must be 1)")
     args = parser.parse_args()
 
     try:
         settings = load_settings(PROJECT_ROOT / ".env")
+        settings = settings.with_pacing(
+            min_interval_seconds=args.min_interval_seconds,
+            max_concurrency=args.max_concurrency,
+        )
     except ValueError as exc:
         parser.error(str(exc))
     print(settings.display())
+    request_pacer = RequestPacer(settings.min_interval_seconds)
     call_budget = args.max_calls if args.max_calls is not None else settings.max_calls
     if call_budget < (1 if args.skip_check else 3):
         parser.error("--max-calls must be at least 3 with preflight, or at least 1 with --skip-check.")
@@ -106,7 +114,7 @@ def main() -> int:
     if args.skip_check:
         print("Preflight: SKIPPED (--skip-check)")
     else:
-        preflight = run_preflight(model)
+        preflight = run_preflight(model, request_pacer=request_pacer)
         print(preflight.display())
         if not preflight.passed:
             parser.error(preflight.failure_message())
@@ -127,6 +135,7 @@ def main() -> int:
         retry_base_seconds=5.0,
         base_url_host=urlsplit(settings.base_url).hostname or "unknown",
         initial_calls=initial_calls,
+        request_pacer=request_pacer,
     )
     print(format_summary(summary))
     return 0

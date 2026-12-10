@@ -12,6 +12,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from langchain_openai import ChatOpenAI
 
 from aasf.config import load_settings
+from aasf.pacing import RequestPacer
 from aasf.preflight import run_preflight
 
 
@@ -32,7 +33,12 @@ def main() -> int:
         request_timeout=30,
         max_retries=0,
     )
-    result = run_preflight(model, max_requests=min(2, settings.max_calls))
+    pacer = RequestPacer(settings.min_interval_seconds)
+    result = run_preflight(
+        model,
+        max_requests=min(2, settings.max_calls),
+        request_pacer=pacer,
+    )
     print(result.display())
     if not result.passed:
         print(result.failure_message())

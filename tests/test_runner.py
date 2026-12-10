@@ -53,9 +53,18 @@ class BudgetedFailingAgent:
         self.error = error
 
     def invoke(self, _state, config=None):
-        for callback in config["callbacks"]:
-            callback.on_chat_model_start({}, [])
-        raise self.error
+        started = []
+        try:
+            for callback in config["callbacks"]:
+                callback.on_chat_model_start({}, [])
+                started.append(callback)
+            raise self.error
+        except Exception as exc:
+            for callback in reversed(started):
+                on_error = getattr(callback, "on_chat_model_error", None)
+                if on_error is not None:
+                    on_error(exc)
+            raise
 
 
 def factory_for(mode: str, policy=None):
@@ -162,6 +171,24 @@ def test_classifies_timeout_and_network_errors() -> None:
 
     assert classify_error(TimeoutError("timeout")).category == "timeout"
     assert classify_error(ConnectionError("offline")).category == "network"
+
+
+def test_rate_limit_wait_hint_uses_provider_headers_or_message() -> None:
+    from aasf.runner import classify_error
+
+    token_reset = ApiFailure(429)
+    token_reset.response.headers = {"X-RateLimit-Reset-Tokens": "3.5s"}
+    retry_after_ms = ApiFailure(429)
+    retry_after_ms.response.headers = {"retry-after-ms": "1250"}
+
+    class RateLimitError(ApiFailure):
+        pass
+
+    message_hint = RateLimitError(429, "Rate limit reached; try again in 2.25 seconds.")
+
+    assert classify_error(token_reset).retry_after == 3.5
+    assert classify_error(retry_after_ms).retry_after == 1.25
+    assert classify_error(message_hint).retry_after == 2.25
 
 
 def test_retryable_errors_retry_and_respect_retry_after(tmp_path, monkeypatch) -> None:

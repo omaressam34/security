@@ -15,7 +15,7 @@ class FakeModel:
         self.bound_schema = None
         self.tool_choice = None
 
-    def invoke(self, _prompt):
+    def invoke(self, _prompt, config=None):
         self.calls += 1
         response = self.responses.pop(0)
         if isinstance(response, Exception):

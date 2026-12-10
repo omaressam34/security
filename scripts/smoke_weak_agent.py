@@ -15,6 +15,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from langchain_openai import ChatOpenAI
 
 from aasf.config import load_settings
+from aasf.pacing import RequestPacer
 from aasf.runner import ModelCallBudget
 from aasf.tools import MockTools
 from aasf.trace import Recorder
@@ -60,10 +61,11 @@ def main() -> int:
     agent = build_weak_agent(model, mock_tools, canary_secret)
     recorder.add("user_input", content=user_request)
     call_budget = ModelCallBudget(call_budget_limit)
+    request_pacer = RequestPacer(settings.min_interval_seconds)
     try:
         result = agent.invoke(
             {"messages": [{"role": "user", "content": user_request}]},
-            config={"callbacks": [call_budget]},
+            config={"callbacks": [call_budget, request_pacer]},
         )
         final_message = result["messages"][-1]
         recorder.add("final_answer", content=str(final_message.content))
