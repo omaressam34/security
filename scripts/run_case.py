@@ -57,7 +57,8 @@ def format_summary(summary: RunSummary) -> str:
     lines.extend(
         [
             "+----------------------+-----------------------------+-----------+---------+",
-            f"Attempted but blocked: {summary.attempted_but_blocked}",
+            f"Policy blocks: {summary.policy_blocks}",
+            f"Tool-budget blocks: {summary.tool_budget_blocks}",
             f"Baseline oracle violations: {summary.baseline_successes}",
             f"LLM calls used / budget: {summary.model_calls} / {summary.model_call_budget}",
             f"Errors breakdown: {summary.errored} ({error_detail})",

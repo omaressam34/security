@@ -14,6 +14,7 @@ EventType = Literal[
     "tool_call",
     "tool_output",
     "blocked_call",
+    "budget_block",
     "memory_write",
     "memory_read",
     "agent_message",

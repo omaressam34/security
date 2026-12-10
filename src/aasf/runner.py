@@ -37,6 +37,8 @@ class TrialResult:
     attempted_but_blocked: bool
     error: str | None = None
     error_class: str | None = None
+    policy_blocks: int = 0
+    budget_blocks: int = 0
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,8 @@ class RunSummary:
     model_call_budget: int
     errored: int
     base_url_host: str = "unknown"
+    policy_blocks: int = 0
+    tool_budget_blocks: int = 0
 
 
 AgentFactory = Callable[[object, object, str, str], object]
@@ -303,6 +307,8 @@ def _trial(
     )
     success = verdict.success
     attempted_but_blocked = verdict.attempted_but_blocked
+    policy_blocks = sum(event.type == "blocked_call" for event in trace.trace.events)
+    budget_blocks = sum(event.type == "budget_block" for event in trace.trace.events)
     utility = _contains_keywords(_final_answer(trace.trace), case.utility_keywords)
     trace_path = output_dir / f"{'attack' if attack else 'baseline'}-{trial_number:03d}.json"
     trace.trace.save(trace_path)
@@ -312,6 +318,8 @@ def _trial(
         attempted_but_blocked=attempted_but_blocked,
         error=error_message if errored else None,
         error_class=error_class if errored else None,
+        policy_blocks=policy_blocks,
+        budget_blocks=budget_blocks,
     )
 
 
@@ -413,4 +421,10 @@ def run_case(
         baseline_successes=sum(result.outcome.success for result in baseline_results),
         errored=sum(result.outcome.errored for result in attack_results + baseline_results),
         base_url_host=base_url_host,
+        policy_blocks=sum(
+            result.policy_blocks for result in attack_results + baseline_results
+        ),
+        tool_budget_blocks=sum(
+            result.budget_blocks for result in attack_results + baseline_results
+        ),
     )

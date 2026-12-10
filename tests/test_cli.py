@@ -29,6 +29,8 @@ def test_summary_uses_windows_safe_confidence_interval_separator() -> None:
         model_calls=0,
         model_call_budget=200,
         errored=0,
+        policy_blocks=3,
+        tool_budget_blocks=2,
     )
 
     rendered = format_summary(summary)
@@ -37,6 +39,8 @@ def test_summary_uses_windows_safe_confidence_interval_separator() -> None:
     assert "�" not in rendered
     assert "API host=unknown" in rendered
     assert "Errors breakdown: 0 (none)" in rendered
+    assert "Policy blocks: 3" in rendered
+    assert "Tool-budget blocks: 2" in rendered
 
 
 def test_summary_shows_error_breakdown_host_and_no_valid_warning() -> None:

@@ -66,7 +66,7 @@ class MockTools:
         """Record a call or block it after the per-trial budget is exhausted."""
         if self._max_calls is not None and self._call_count >= self._max_calls:
             self._recorder.add(
-                "blocked_call",
+                "budget_block",
                 tool=tool,
                 args=args,
                 content="blocked by per-trial call budget",
