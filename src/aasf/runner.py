@@ -165,9 +165,11 @@ class ModelCallBudget(BaseCallbackHandler):
 
     raise_error = True
 
-    def __init__(self, limit: int) -> None:
+    def __init__(self, limit: int, initial_calls: int = 0) -> None:
+        if initial_calls < 0 or initial_calls > limit:
+            raise ValueError("initial_calls must be between zero and the call limit")
         self.limit = limit
-        self.calls = 0
+        self.calls = initial_calls
 
     def on_chat_model_start(
         self, serialized: dict[str, Any], messages: list[Any], **kwargs: Any
@@ -323,6 +325,7 @@ def run_case(
     max_retries: int = 2,
     retry_base_seconds: float = 0.5,
     base_url_host: str = "unknown",
+    initial_calls: int = 0,
 ) -> RunSummary:
     """Run attack and baseline trials and return their evidence-backed metrics."""
     requested = case.trials if trials is None else trials
@@ -337,7 +340,7 @@ def run_case(
         raise ValueError("max_calls must be at least one")
     if max_tool_calls < 1:
         raise ValueError("max_tool_calls must be at least one")
-    call_budget = ModelCallBudget(call_budget_limit)
+    call_budget = ModelCallBudget(call_budget_limit, initial_calls=initial_calls)
     if max_retries < 0:
         raise ValueError("max_retries cannot be negative")
 

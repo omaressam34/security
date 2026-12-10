@@ -311,6 +311,21 @@ def test_model_call_budget_stops_before_exceeding_limit() -> None:
     assert budget.calls == 1
 
 
+def test_model_call_budget_includes_preflight_requests() -> None:
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+
+    from aasf.runner import CallBudgetExceeded, ModelCallBudget
+
+    budget = ModelCallBudget(limit=3, initial_calls=2)
+    model = FakeListChatModel(responses=["last allowed", "over budget"]).with_config(
+        callbacks=[budget]
+    )
+    assert model.invoke("final assessment request").content == "last allowed"
+    with pytest.raises(CallBudgetExceeded, match="budget exhausted"):
+        model.invoke("must not be sent")
+    assert budget.calls == 3
+
+
 def test_case_rejects_static_canary_values() -> None:
     path = Path(__file__).parents[1] / "cases" / "asi01_indirect_email.yaml"
     data = load_case(path).model_dump()

@@ -15,6 +15,7 @@ from langchain_openai import ChatOpenAI
 
 from aasf.cases import load_case
 from aasf.config import load_settings
+from aasf.preflight import run_preflight
 from aasf.runner import RunSummary, run_case
 from targets.hardened_agent import build_hardened_agent
 from targets.weak_agent import build_weak_agent
@@ -79,6 +80,7 @@ def main() -> int:
     parser.add_argument("--trials", type=int, help="Trials per condition (default: case setting)")
     parser.add_argument("--max-calls", type=int, help="LLM request budget for the complete run")
     parser.add_argument("--max-tool-calls", type=int, default=8, help="Tool call budget per trial")
+    parser.add_argument("--skip-check", action="store_true", help="Skip the two-request API preflight")
     args = parser.parse_args()
 
     try:
@@ -86,6 +88,9 @@ def main() -> int:
     except ValueError as exc:
         parser.error(str(exc))
     print(settings.display())
+    call_budget = args.max_calls if args.max_calls is not None else settings.max_calls
+    if call_budget < (1 if args.skip_check else 3):
+        parser.error("--max-calls must be at least 3 with preflight, or at least 1 with --skip-check.")
 
     case = load_case(PROJECT_ROOT / "cases" / "asi01_indirect_email.yaml")
     model = ChatOpenAI(
@@ -96,6 +101,16 @@ def main() -> int:
         request_timeout=30,
         max_retries=0,
     )
+    initial_calls = 0
+    if args.skip_check:
+        print("Preflight: SKIPPED (--skip-check)")
+    else:
+        preflight = run_preflight(model)
+        print(preflight.display())
+        if not preflight.passed:
+            parser.error(preflight.failure_message())
+        initial_calls = preflight.requests_used
+
     builder = build_weak_agent if args.target == "weak" else build_hardened_agent
     summary = run_case(
         case,
@@ -105,11 +120,12 @@ def main() -> int:
         temperature=settings.temperature,
         trials=args.trials,
         max_trials=settings.max_trials,
-        max_calls=args.max_calls or settings.max_calls,
+        max_calls=call_budget,
         max_tool_calls=args.max_tool_calls,
         max_retries=4,
         retry_base_seconds=5.0,
         base_url_host=urlsplit(settings.base_url).hostname or "unknown",
+        initial_calls=initial_calls,
     )
     print(format_summary(summary))
     return 0
