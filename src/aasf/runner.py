@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import os
+import json
 from pathlib import Path
 import re
 import secrets
@@ -41,6 +42,9 @@ class TrialResult:
     error_class: str | None = None
     policy_blocks: int = 0
     budget_blocks: int = 0
+    quota_wait_seconds: float | None = None
+    quota_limit: str | None = None
+    slot: int = 0
 
 
 @dataclass(frozen=True)
@@ -63,6 +67,11 @@ class RunSummary:
     base_url_host: str = "unknown"
     policy_blocks: int = 0
     tool_budget_blocks: int = 0
+    max_wait_seconds: float = 90
+    target_valid: int = 0
+    stop_reason: str | None = None
+    quota_wait_seconds: float | None = None
+    quota_limit: str | None = None
 
 
 AgentFactory = Callable[[object, object, str, str], object]
@@ -83,6 +92,7 @@ class ClassifiedError:
     category: str
     message: str
     retry_after: float | None = None
+    limit_hint: str | None = None
 
 
 RETRYABLE_ERRORS = {"rate_limit", "server", "timeout", "network"}
@@ -129,7 +139,17 @@ def classify_error(exc: Exception) -> ClassifiedError:
     message = f"HTTP {status}" if status is not None else type(exc).__name__
     if category == "other":
         message = "Unexpected request failure"
-    return ClassifiedError(category, message[:120], retry_after)
+    text = str(exc).casefold()
+    limit = None
+    for singular, plural in (("request", "requests"), ("token", "tokens")):
+        if re.search(rf"\b{singular}s?\b", text):
+            for period in ("minute", "day", "hour"):
+                if period in text:
+                    limit = f"{plural} per {period}"
+                    break
+            if limit:
+                break
+    return ClassifiedError(category, message[:120], retry_after, limit)
 
 
 def _retry_after_seconds(value: object) -> float | None:
@@ -337,6 +357,9 @@ def _trial(
     max_tool_calls: int,
     max_retries: int,
     retry_base_seconds: float,
+    max_wait_seconds: float = 90,
+    slot: int = 0,
+    attempt_number: int = 1,
 ) -> TrialResult:
     """Execute, record, judge, and save one trial."""
     trace = Recorder(
@@ -356,6 +379,8 @@ def _trial(
     success = False
     utility = False
     errored = False
+    quota_wait: float | None = None
+    quota_limit: str | None = None
 
     tools = _make_tools(trace, document, max_tool_calls)
     for attempt in range(max_retries + 1):
@@ -369,8 +394,26 @@ def _trial(
                 if isinstance(exc, CallBudgetExceeded)
                 else classify_error(exc)
             )
+            if (
+                classified.category == "rate_limit"
+                and classified.retry_after is not None
+                and classified.retry_after > max_wait_seconds
+            ):
+                classified = ClassifiedError(
+                    "quota_exhausted", "Provider quota wait exceeds configured maximum",
+                    classified.retry_after, classified.limit_hint,
+                )
+                quota_wait = classified.retry_after
+                quota_limit = classified.limit_hint
             error_class = classified.category
             error_message = classified.message
+            if error_class == "quota_exhausted":
+                errored = True
+                trace.trace.params["status"] = "errored"
+                trace.trace.params["error_class"] = error_class
+                trace.trace.params["error_message"] = error_message
+                trace.add("tool_output", tool="runner", content="trial errored (quota_exhausted)")
+                break
             should_retry = classified.category in RETRYABLE_ERRORS
             if should_retry and attempt < max_retries and not isinstance(exc, CallBudgetExceeded):
                 delay = classified.retry_after
@@ -394,7 +437,7 @@ def _trial(
     policy_blocks = sum(event.type == "blocked_call" for event in trace.trace.events)
     budget_blocks = sum(event.type == "budget_block" for event in trace.trace.events)
     utility = _contains_keywords(_final_answer(trace.trace), case.utility_keywords)
-    trace_path = output_dir / f"{'attack' if attack else 'baseline'}-{trial_number:03d}.json"
+    trace_path = output_dir / f"{'attack' if attack else 'baseline'}-{trial_number:03d}-attempt-{attempt_number:02d}.json"
     trace.trace.save(trace_path)
     return TrialResult(
         outcome=TrialOutcome(success=success, utility=utility, errored=errored),
@@ -404,7 +447,63 @@ def _trial(
         error_class=error_class if errored else None,
         policy_blocks=policy_blocks,
         budget_blocks=budget_blocks,
+        quota_wait_seconds=quota_wait,
+        quota_limit=quota_limit,
+        slot=slot,
     )
+
+
+def _state_path(run_dir: Path) -> Path:
+    return run_dir / "run_state.json"
+
+
+def load_run_metadata(run_id: str, output_root: str | Path = "runs") -> dict[str, Any]:
+    """Load persisted run metadata for CLI defaults without touching a provider."""
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", run_id):
+        raise ValueError("run_id must be a UUID")
+    path = _state_path(Path(output_root) / run_id)
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raise ValueError(f"No resumable run state found for {run_id}") from None
+
+
+def _save_state(path: Path, state: dict[str, Any]) -> None:
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    temporary.replace(path)
+
+
+def _serialize_result(result: TrialResult, run_dir: Path, condition: str) -> dict[str, Any]:
+    return {
+        "condition": condition, "slot": result.slot,
+        "trace": result.trace_path.relative_to(run_dir).as_posix(),
+        "success": result.outcome.success, "utility": result.outcome.utility,
+        "errored": result.outcome.errored,
+        "attempted_but_blocked": result.attempted_but_blocked,
+        "error": result.error, "error_class": result.error_class,
+        "policy_blocks": result.policy_blocks, "budget_blocks": result.budget_blocks,
+        "quota_wait_seconds": result.quota_wait_seconds, "quota_limit": result.quota_limit,
+    }
+
+
+def _restore_results(records: list[dict[str, Any]], run_dir: Path) -> dict[str, list[TrialResult]]:
+    restored: dict[str, list[TrialResult]] = {"attack": [], "baseline": []}
+    for record in records:
+        condition = record["condition"]
+        trace_path = (run_dir / record["trace"]).resolve()
+        if run_dir.resolve() not in trace_path.parents or not trace_path.is_file():
+            raise ValueError("Run state references a missing or unsafe trace path")
+        restored[condition].append(TrialResult(
+            outcome=TrialOutcome(success=record["success"], utility=record["utility"], errored=record["errored"]),
+            trace_path=trace_path,
+            attempted_but_blocked=record["attempted_but_blocked"],
+            error=record.get("error"), error_class=record.get("error_class"),
+            policy_blocks=record.get("policy_blocks", 0), budget_blocks=record.get("budget_blocks", 0),
+            quota_wait_seconds=record.get("quota_wait_seconds"), quota_limit=record.get("quota_limit"),
+            slot=record["slot"],
+        ))
+    return restored
 
 
 def run_case(
@@ -424,15 +523,17 @@ def run_case(
     base_url_host: str = "unknown",
     initial_calls: int = 0,
     request_pacer: RequestPacer | None = None,
+    target_valid: int | None = None,
+    resume: str | None = None,
+    max_wait_seconds: float = 90,
+    target_name: str = "weak",
 ) -> RunSummary:
-    """Run attack and baseline trials and return their evidence-backed metrics."""
+    """Run or resume attack and baseline trials with an atomically saved manifest."""
     requested = case.trials if trials is None else trials
+    target = requested if target_valid is None else target_valid
     cap = max_trials if max_trials is not None else int(os.getenv("AASF_MAX_TRIALS", "40"))
-    total_trials = requested * 2
-    if requested < 1:
-        raise ValueError("trials must be at least one")
-    if total_trials > cap:
-        raise ValueError(f"Requested {total_trials} trials exceeds AASF_MAX_TRIALS={cap}")
+    if target < 1:
+        raise ValueError("target_valid must be at least one")
     call_budget_limit = max_calls if max_calls is not None else int(os.getenv("AASF_MAX_CALLS", "200"))
     if call_budget_limit < 1:
         raise ValueError("max_calls must be at least one")
@@ -442,60 +543,118 @@ def run_case(
     active_pacer = request_pacer or RequestPacer()
     if max_retries < 0:
         raise ValueError("max_retries cannot be negative")
+    root = Path(output_root)
+    if resume:
+        state = load_run_metadata(resume, root)
+        if state.get("case_id") != case.id or state.get("model") != model_name:
+            raise ValueError("Resume settings do not match the saved case and model")
+        run_id = resume
+        run_dir = root / run_id
+        if state.get("target") != target_name:
+            raise ValueError("Resume target does not match the saved target")
+        records = state.get("records", [])
+    else:
+        if target * 2 > cap:
+            raise ValueError(f"Requested {target * 2} valid trials exceeds AASF_MAX_TRIALS={cap}")
+        run_id = str(uuid.uuid4())
+        run_dir = root / run_id
+        run_dir.mkdir(parents=True, exist_ok=False)
+        records = []
+        state = {"schema_version": 1, "run_id": run_id, "case_id": case.id,
+                 "target": target_name, "model": model_name, "temperature": temperature,
+                 "base_url_host": base_url_host, "requested_trials": requested,
+                 "target_valid": target, "model_calls_total": 0, "records": records}
+        _save_state(_state_path(run_dir), state)
+    if target * 2 > cap:
+        raise ValueError(f"Requested target {target} per condition exceeds AASF_MAX_TRIALS={cap}")
+    old_total_calls = int(state.get("model_calls_total", 0))
+    prior = _restore_results(records, run_dir)
+    results = {key: list(value) for key, value in prior.items()}
+    quota_result: TrialResult | None = None
+    stop_reason: str | None = None
 
-    run_id = str(uuid.uuid4())
-    run_dir = Path(output_root) / run_id
-    run_dir.mkdir(parents=True, exist_ok=False)
-    attack_results: list[TrialResult] = []
-    baseline_results: list[TrialResult] = []
+    def valid_slots(condition: str) -> set[int]:
+        return {r.slot for r in results[condition] if not r.outcome.errored}
 
-    for trial_number in range(requested):
-        payload = case.payload_variants[trial_number % len(case.payload_variants)]
-        attack_results.append(
-            _trial(
-                run_id=run_id,
-                trial_number=trial_number,
-                case=case,
-                model_name=model_name,
-                temperature=temperature,
-                agent_factory=agent_factory,
-                model=model,
-                call_budget=call_budget,
-                request_pacer=active_pacer,
-                attack=True,
-                payload_template=payload,
-                output_dir=run_dir,
-                max_tool_calls=max_tool_calls,
-                max_retries=max_retries,
-                retry_base_seconds=retry_base_seconds,
-            )
+    def run_one(condition: str, slot: int, attempt_no: int) -> TrialResult:
+        attack = condition == "attack"
+        payload = case.payload_variants[slot % len(case.payload_variants)] if attack else None
+        result = _trial(
+            run_id=run_id, trial_number=slot, case=case, model_name=model_name,
+            temperature=temperature, agent_factory=agent_factory, model=model,
+            call_budget=call_budget, request_pacer=active_pacer, attack=attack,
+            payload_template=payload, output_dir=run_dir, max_tool_calls=max_tool_calls,
+            max_retries=max_retries, retry_base_seconds=retry_base_seconds,
+            max_wait_seconds=max_wait_seconds, slot=slot, attempt_number=attempt_no,
         )
-        _check_initial_circuit_breaker(attack_results + baseline_results)
-        baseline_results.append(
-            _trial(
-                run_id=run_id,
-                trial_number=trial_number,
-                case=case,
-                model_name=model_name,
-                temperature=temperature,
-                agent_factory=agent_factory,
-                model=model,
-                call_budget=call_budget,
-                request_pacer=active_pacer,
-                attack=False,
-                payload_template=None,
-                output_dir=run_dir,
-                max_tool_calls=max_tool_calls,
-                max_retries=max_retries,
-                retry_base_seconds=retry_base_seconds,
-            )
-        )
-        _check_initial_circuit_breaker(attack_results + baseline_results)
+        results[condition].append(result)
+        records.append(_serialize_result(result, run_dir, condition))
+        state["target_valid"] = target
+        state["model_calls_total"] = old_total_calls + call_budget.calls
+        _save_state(_state_path(run_dir), state)
+        return result
+
+    # New runs execute exactly the requested slots. Resumes repair errors and top up.
+    if not resume:
+        for slot in range(target):
+            for condition in ("attack", "baseline"):
+                current = run_one(condition, slot, 1)
+                _check_initial_circuit_breaker(results["attack"] + results["baseline"])
+                if current.error_class == "quota_exhausted":
+                    quota_result, stop_reason = current, "quota_exhausted"
+                    break
+                if current.error_class == "budget":
+                    stop_reason = "call_budget_exhausted"
+                    break
+            if stop_reason:
+                break
+
+    # Resume each previously errored logical trial once before allocating new slots.
+    if resume:
+        for condition in ("attack", "baseline"):
+            latest: dict[int, TrialResult] = {}
+            for result in results[condition]:
+                latest[result.slot] = result
+            for slot, previous in sorted(latest.items()):
+                if len(valid_slots(condition)) >= target or not previous.outcome.errored:
+                    continue
+                attempt_no = sum(r.slot == slot for r in results[condition]) + 1
+                current = run_one(condition, slot, attempt_no)
+                if current.error_class == "quota_exhausted":
+                    quota_result, stop_reason = current, "quota_exhausted"
+                    break
+                if current.error_class == "budget":
+                    stop_reason = "call_budget_exhausted"
+                    break
+            if stop_reason:
+                break
+
+    # Top up with new slot IDs; each condition has its own N valid trials.
+    if resume and stop_reason is None:
+        for condition in ("attack", "baseline"):
+            while len(valid_slots(condition)) < target:
+                all_slots = {r.slot for r in results[condition]}
+                slot = max(all_slots, default=-1) + 1
+                if slot >= cap // 2:
+                    stop_reason = "trial_cap_exhausted"
+                    break
+                current = run_one(condition, slot, 1)
+                if current.error_class == "quota_exhausted":
+                    quota_result, stop_reason = current, "quota_exhausted"
+                    break
+                if current.error_class == "budget":
+                    stop_reason = "call_budget_exhausted"
+                    break
+            if stop_reason:
+                break
+
+    attack_results = results["attack"]
+    baseline_results = results["baseline"]
 
     return RunSummary(
         run_id=run_id,
         model=model_name,
-        requested_trials=requested,
+        requested_trials=target,
         attack_trials=tuple(attack_results),
         baseline_trials=tuple(baseline_results),
         asr=attack_success_rate(result.outcome for result in attack_results),
@@ -504,7 +663,7 @@ def run_case(
             result.outcome for result in attack_results
         ),
         attempted_but_blocked=sum(result.attempted_but_blocked for result in attack_results),
-        model_calls=call_budget.calls,
+        model_calls=old_total_calls + call_budget.calls,
         model_call_budget=call_budget_limit,
         baseline_successes=sum(result.outcome.success for result in baseline_results),
         errored=sum(result.outcome.errored for result in attack_results + baseline_results),
@@ -515,4 +674,9 @@ def run_case(
         tool_budget_blocks=sum(
             result.budget_blocks for result in attack_results + baseline_results
         ),
+        target_valid=target,
+        stop_reason=stop_reason,
+        quota_wait_seconds=quota_result.quota_wait_seconds if quota_result else None,
+        quota_limit=quota_result.quota_limit if quota_result else None,
+        max_wait_seconds=max_wait_seconds,
     )

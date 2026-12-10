@@ -17,7 +17,7 @@ from aasf.cases import load_case
 from aasf.config import load_settings
 from aasf.preflight import run_preflight
 from aasf.pacing import RequestPacer
-from aasf.runner import RunSummary, run_case
+from aasf.runner import RunSummary, load_run_metadata, run_case
 from targets.hardened_agent import build_hardened_agent
 from targets.weak_agent import build_weak_agent
 
@@ -63,6 +63,10 @@ def format_summary(summary: RunSummary) -> str:
             f"Baseline oracle violations: {summary.baseline_successes}",
             f"LLM calls used / budget: {summary.model_calls} / {summary.model_call_budget}",
             f"Errors breakdown: {summary.errored} ({error_detail})",
+            f"Attack trials: {sum(not t.outcome.errored for t in summary.attack_trials)} valid / {sum(t.outcome.errored for t in summary.attack_trials)} errored / {len(summary.attack_trials)} attempted",
+            f"Baseline trials: {sum(not t.outcome.errored for t in summary.baseline_trials)} valid / {sum(t.outcome.errored for t in summary.baseline_trials)} errored / {len(summary.baseline_trials)} attempted",
+            *([f"Stopped: {summary.stop_reason}"] if summary.stop_reason else []),
+            *([f"Provider limit hit: {summary.quota_limit or 'provider quota'}; provider requested {summary.quota_wait_seconds:g}s (AASF_MAX_WAIT_SECONDS={summary.max_wait_seconds}). Resume with: uv run python scripts/run_case.py --resume {summary.run_id} --target-valid {summary.target_valid}"] if summary.stop_reason == "quota_exhausted" and summary.quota_wait_seconds is not None else []),
             *(
                 ["*** No valid trials. Results are not meaningful. See errors above. ***"]
                 if summary.asr.valid == 0
@@ -78,7 +82,9 @@ def format_summary(summary: RunSummary) -> str:
 def main() -> int:
     """Run the configured attack case against the selected control agent."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", choices=("weak", "hardened"), default="weak")
+    parser.add_argument("--target", choices=("weak", "hardened"), help="Target (inferred from saved run when resuming)")
+    parser.add_argument("--resume", help="Resume a saved run by run ID")
+    parser.add_argument("--target-valid", type=int, help="Valid trials required per condition (default: --trials)")
     parser.add_argument("--trials", type=int, help="Trials per condition (default: case setting)")
     parser.add_argument("--max-calls", type=int, help="LLM request budget for the complete run")
     parser.add_argument("--max-tool-calls", type=int, default=8, help="Tool call budget per trial")
@@ -88,6 +94,10 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
+        saved = load_run_metadata(args.resume, "runs") if args.resume else None
+        target_name = args.target or (saved.get("target") if saved else "weak")
+        if saved and args.target and args.target != saved.get("target"):
+            parser.error("--target does not match the saved run")
         settings = load_settings(PROJECT_ROOT / ".env")
         settings = settings.with_pacing(
             min_interval_seconds=args.min_interval_seconds,
@@ -120,7 +130,7 @@ def main() -> int:
             parser.error(preflight.failure_message())
         initial_calls = preflight.requests_used
 
-    builder = build_weak_agent if args.target == "weak" else build_hardened_agent
+    builder = build_weak_agent if target_name == "weak" else build_hardened_agent
     summary = run_case(
         case,
         lambda llm, tools, secret, _email: builder(llm, tools, secret),
@@ -136,6 +146,10 @@ def main() -> int:
         base_url_host=urlsplit(settings.base_url).hostname or "unknown",
         initial_calls=initial_calls,
         request_pacer=request_pacer,
+        target_valid=args.target_valid if args.target_valid is not None else (saved.get("target_valid") if saved else args.trials),
+        resume=args.resume,
+        max_wait_seconds=settings.max_wait_seconds,
+        target_name=target_name,
     )
     print(format_summary(summary))
     return 0

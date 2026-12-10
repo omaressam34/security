@@ -12,7 +12,7 @@ def test_dotenv_values_override_stale_shell_values(tmp_path, monkeypatch) -> Non
         "AASF_MODEL=groq-model\n"
         "AASF_API_KEY=dotenv-secret-value\n"
         "AASF_TEMPERATURE=0.2\nAASF_MAX_TRIALS=12\nAASF_MAX_CALLS=80\n"
-        "AASF_MIN_INTERVAL_SECONDS=3.5\nAASF_MAX_CONCURRENCY=1\n",
+        "AASF_MIN_INTERVAL_SECONDS=3.5\nAASF_MAX_CONCURRENCY=1\nAASF_MAX_WAIT_SECONDS=45\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("AASF_BASE_URL", "https://stale.example/v1")
@@ -28,6 +28,7 @@ def test_dotenv_values_override_stale_shell_values(tmp_path, monkeypatch) -> Non
     assert settings.max_calls == 80
     assert settings.min_interval_seconds == 3.5
     assert settings.max_concurrency == 1
+    assert settings.max_wait_seconds == 45
     assert set(settings.sources.values()) == {".env"}
 
 
