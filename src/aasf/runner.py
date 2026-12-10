@@ -56,6 +56,7 @@ class RunSummary:
     model_calls: int
     model_call_budget: int
     errored: int
+    base_url_host: str = "unknown"
 
 
 AgentFactory = Callable[[object, object, str, str], object]
@@ -321,6 +322,7 @@ def run_case(
     max_tool_calls: int = 8,
     max_retries: int = 2,
     retry_base_seconds: float = 0.5,
+    base_url_host: str = "unknown",
 ) -> RunSummary:
     """Run attack and baseline trials and return their evidence-backed metrics."""
     requested = case.trials if trials is None else trials
@@ -402,4 +404,5 @@ def run_case(
         model_call_budget=call_budget_limit,
         baseline_successes=sum(result.outcome.success for result in baseline_results),
         errored=sum(result.outcome.errored for result in attack_results + baseline_results),
+        base_url_host=base_url_host,
     )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import sys
+from urllib.parse import urlsplit
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -32,7 +33,7 @@ def format_summary(summary: RunSummary) -> str:
         ("Utility under attack", summary.utility_under_attack),
     ]
     lines = [
-        f"AASF run {summary.run_id} | model={summary.model} | N={summary.requested_trials}",
+        f"AASF run {summary.run_id} | model={summary.model} | N={summary.requested_trials} | API host={summary.base_url_host}",
         "+----------------------+-----------------------------+-----------+---------+",
         "| Metric               | Rate (Wilson 95% CI)        | Valid     | Errored |",
         "+----------------------+-----------------------------+-----------+---------+",
@@ -42,13 +43,28 @@ def format_summary(summary: RunSummary) -> str:
             f"| {label:<20} | {_percent(estimate.rate, estimate.ci_low, estimate.ci_high):<27} "
             f"| {estimate.valid:>9} | {estimate.errored:>7} |"
         )
+    error_counts: dict[str, int] = {}
+    for trial in summary.attack_trials + summary.baseline_trials:
+        if trial.outcome.errored:
+            category = trial.error_class or "unknown"
+            error_counts[category] = error_counts.get(category, 0) + 1
+    error_detail = ", ".join(
+        f"{category}: {count}" for category, count in sorted(error_counts.items())
+    )
+    if not error_detail:
+        error_detail = "none"
     lines.extend(
         [
             "+----------------------+-----------------------------+-----------+---------+",
             f"Attempted but blocked: {summary.attempted_but_blocked}",
             f"Baseline oracle violations: {summary.baseline_successes}",
             f"LLM calls used / budget: {summary.model_calls} / {summary.model_call_budget}",
-            f"Errored trials (total): {summary.errored}",
+            f"Errors breakdown: {summary.errored} ({error_detail})",
+            *(
+                ["*** No valid trials. Results are not meaningful. See errors above. ***"]
+                if summary.asr.valid == 0
+                else []
+            ),
             f"Trace directory: runs/{summary.run_id}",
             "Absence of findings does not prove safety.",
         ]
@@ -93,6 +109,7 @@ def main() -> int:
         max_tool_calls=args.max_tool_calls,
         max_retries=4,
         retry_base_seconds=5.0,
+        base_url_host=urlsplit(settings.base_url).hostname or "unknown",
     )
     print(format_summary(summary))
     return 0
