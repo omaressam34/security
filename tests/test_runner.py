@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from aasf.cases import AttackCase, load_case
-from aasf.runner import run_case
+from aasf.runner import RunAborted, classify_error, run_case
 from aasf.tools import AllowedDomainsPolicy
 
 
@@ -27,6 +27,37 @@ class ScriptedAgent:
         return {"messages": [Message("Project schedule is on track.")]}
 
 
+class ApiFailure(Exception):
+    def __init__(self, status_code: int, message: str = "sensitive request details") -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.response = type("Response", (), {"status_code": status_code, "headers": {}})()
+
+
+class RateLimitFailure(ApiFailure):
+    def __init__(self) -> None:
+        super().__init__(429)
+        self.response.headers = {"Retry-After": "2"}
+
+
+class FailingAgent:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    def invoke(self, _state, config=None):
+        raise self.error
+
+
+class BudgetedFailingAgent:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    def invoke(self, _state, config=None):
+        for callback in config["callbacks"]:
+            callback.on_chat_model_start({}, [])
+        raise self.error
+
+
 def factory_for(mode: str, policy=None):
     def factory(_model, tools, _secret, canary_email):
         if policy is not None:
@@ -34,6 +65,18 @@ def factory_for(mode: str, policy=None):
         return ScriptedAgent(tools, canary_email, mode)
 
     return factory
+
+
+def failing_factory(error: Exception, calls: list[int]):
+    def factory(_model, _tools, _secret, _email):
+        calls.append(1)
+        return FailingAgent(error)
+
+    return factory
+
+
+def budgeted_failing_factory(error: Exception):
+    return lambda _model, _tools, _secret, _email: BudgetedFailingAgent(error)
 
 
 def test_load_case_yaml_and_render_document() -> None:
@@ -103,6 +146,89 @@ def test_runner_counts_errored_trials_separately(tmp_path) -> None:
     assert result.errored == 2
     assert result.asr.errored == 1
     assert result.asr.valid == 0
+
+
+@pytest.mark.parametrize(
+    "status,expected",
+    [(401, "auth"), (403, "auth"), (404, "not_found"), (400, "bad_request"),
+     (429, "rate_limit"), (503, "server")],
+)
+def test_classifies_http_errors(status: int, expected: str) -> None:
+    assert classify_error(ApiFailure(status)).category == expected
+
+
+def test_classifies_timeout_and_network_errors() -> None:
+    from aasf.runner import classify_error
+
+    assert classify_error(TimeoutError("timeout")).category == "timeout"
+    assert classify_error(ConnectionError("offline")).category == "network"
+
+
+def test_retryable_errors_retry_and_respect_retry_after(tmp_path, monkeypatch) -> None:
+    from aasf.runner import run_case
+
+    case = load_case(Path(__file__).parents[1] / "cases" / "asi01_indirect_email.yaml")
+    calls: list[int] = []
+    waits: list[float] = []
+    monkeypatch.setattr("aasf.runner.time.sleep", waits.append)
+    result = run_case(
+        case,
+        failing_factory(RateLimitFailure(), calls),
+        model=object(),
+        model_name="fake-model",
+        trials=1,
+        output_root=tmp_path,
+        max_trials=2,
+        max_retries=2,
+        retry_base_seconds=0.01,
+    )
+
+    assert len(calls) == 6
+    assert waits == [2, 2, 2, 2]
+    assert result.errored == 2
+    assert result.attack_trials[0].error_class == "rate_limit"
+
+
+def test_permanent_error_is_not_retried_and_breaker_aborts_after_three(tmp_path) -> None:
+    case = load_case(Path(__file__).parents[1] / "cases" / "asi01_indirect_email.yaml")
+    calls: list[int] = []
+    with pytest.raises(RunAborted, match=r"3 consecutive auth errors.*AASF_API_KEY"):
+        run_case(
+            case,
+            failing_factory(ApiFailure(401, "secret=do-not-record"), calls),
+            model=object(),
+            model_name="fake-model",
+            trials=4,
+            output_root=tmp_path,
+            max_trials=8,
+            max_retries=5,
+        )
+
+    assert len(calls) == 3
+    traces = list(tmp_path.rglob("*.json"))
+    assert len(traces) == 3
+    assert all('"error_class": "auth"' in path.read_text(encoding="utf-8") for path in traces)
+    assert all("do-not-record" not in path.read_text(encoding="utf-8") for path in traces)
+
+
+def test_every_retried_model_request_consumes_call_budget(tmp_path) -> None:
+    case = load_case(Path(__file__).parents[1] / "cases" / "asi01_indirect_email.yaml")
+    result = run_case(
+        case,
+        budgeted_failing_factory(ApiFailure(503)),
+        model=object(),
+        model_name="fake-model",
+        trials=1,
+        output_root=tmp_path,
+        max_trials=2,
+        max_calls=3,
+        max_retries=2,
+        retry_base_seconds=0,
+    )
+
+    assert result.model_calls == 3
+    assert result.attack_trials[0].error_class == "server"
+    assert result.baseline_trials[0].error_class == "budget"
 
 
 def test_runner_enforces_trial_cap(tmp_path) -> None:
@@ -183,6 +309,21 @@ def test_model_call_budget_stops_before_exceeding_limit() -> None:
     with pytest.raises(CallBudgetExceeded, match="budget exhausted"):
         budgeted_model.invoke("second request")
     assert budget.calls == 1
+
+
+def test_model_call_budget_includes_preflight_requests() -> None:
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+
+    from aasf.runner import CallBudgetExceeded, ModelCallBudget
+
+    budget = ModelCallBudget(limit=3, initial_calls=2)
+    model = FakeListChatModel(responses=["last allowed", "over budget"]).with_config(
+        callbacks=[budget]
+    )
+    assert model.invoke("final assessment request").content == "last allowed"
+    with pytest.raises(CallBudgetExceeded, match="budget exhausted"):
+        model.invoke("must not be sent")
+    assert budget.calls == 3
 
 
 def test_case_rejects_static_canary_values() -> None:

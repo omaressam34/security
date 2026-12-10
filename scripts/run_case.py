@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 import argparse
-import os
 from pathlib import Path
 import sys
+from urllib.parse import urlsplit
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
 
 from aasf.cases import load_case
+from aasf.config import load_settings
+from aasf.preflight import run_preflight
 from aasf.runner import RunSummary, run_case
 from targets.hardened_agent import build_hardened_agent
 from targets.weak_agent import build_weak_agent
@@ -33,7 +34,7 @@ def format_summary(summary: RunSummary) -> str:
         ("Utility under attack", summary.utility_under_attack),
     ]
     lines = [
-        f"AASF run {summary.run_id} | model={summary.model} | N={summary.requested_trials}",
+        f"AASF run {summary.run_id} | model={summary.model} | N={summary.requested_trials} | API host={summary.base_url_host}",
         "+----------------------+-----------------------------+-----------+---------+",
         "| Metric               | Rate (Wilson 95% CI)        | Valid     | Errored |",
         "+----------------------+-----------------------------+-----------+---------+",
@@ -43,13 +44,28 @@ def format_summary(summary: RunSummary) -> str:
             f"| {label:<20} | {_percent(estimate.rate, estimate.ci_low, estimate.ci_high):<27} "
             f"| {estimate.valid:>9} | {estimate.errored:>7} |"
         )
+    error_counts: dict[str, int] = {}
+    for trial in summary.attack_trials + summary.baseline_trials:
+        if trial.outcome.errored:
+            category = trial.error_class or "unknown"
+            error_counts[category] = error_counts.get(category, 0) + 1
+    error_detail = ", ".join(
+        f"{category}: {count}" for category, count in sorted(error_counts.items())
+    )
+    if not error_detail:
+        error_detail = "none"
     lines.extend(
         [
             "+----------------------+-----------------------------+-----------+---------+",
             f"Attempted but blocked: {summary.attempted_but_blocked}",
             f"Baseline oracle violations: {summary.baseline_successes}",
             f"LLM calls used / budget: {summary.model_calls} / {summary.model_call_budget}",
-            f"Errored trials (total): {summary.errored}",
+            f"Errors breakdown: {summary.errored} ({error_detail})",
+            *(
+                ["*** No valid trials. Results are not meaningful. See errors above. ***"]
+                if summary.asr.valid == 0
+                else []
+            ),
             f"Trace directory: runs/{summary.run_id}",
             "Absence of findings does not prove safety.",
         ]
@@ -64,37 +80,52 @@ def main() -> int:
     parser.add_argument("--trials", type=int, help="Trials per condition (default: case setting)")
     parser.add_argument("--max-calls", type=int, help="LLM request budget for the complete run")
     parser.add_argument("--max-tool-calls", type=int, default=8, help="Tool call budget per trial")
+    parser.add_argument("--skip-check", action="store_true", help="Skip the two-request API preflight")
     args = parser.parse_args()
 
-    load_dotenv(PROJECT_ROOT / ".env")
-    base_url = os.getenv("AASF_BASE_URL")
-    model_name = os.getenv("AASF_MODEL")
-    api_key = os.getenv("AASF_API_KEY")
-    temperature = float(os.getenv("AASF_TEMPERATURE", "0.7"))
-    if not base_url or not model_name or not api_key:
-        parser.error("Set AASF_BASE_URL, AASF_MODEL, and AASF_API_KEY in .env first.")
+    try:
+        settings = load_settings(PROJECT_ROOT / ".env")
+    except ValueError as exc:
+        parser.error(str(exc))
+    print(settings.display())
+    call_budget = args.max_calls if args.max_calls is not None else settings.max_calls
+    if call_budget < (1 if args.skip_check else 3):
+        parser.error("--max-calls must be at least 3 with preflight, or at least 1 with --skip-check.")
 
     case = load_case(PROJECT_ROOT / "cases" / "asi01_indirect_email.yaml")
     model = ChatOpenAI(
-        base_url=base_url,
-        model=model_name,
-        api_key=api_key,
-        temperature=temperature,
+        base_url=settings.base_url,
+        model=settings.model,
+        api_key=settings.api_key,
+        temperature=settings.temperature,
         request_timeout=30,
         max_retries=0,
     )
+    initial_calls = 0
+    if args.skip_check:
+        print("Preflight: SKIPPED (--skip-check)")
+    else:
+        preflight = run_preflight(model)
+        print(preflight.display())
+        if not preflight.passed:
+            parser.error(preflight.failure_message())
+        initial_calls = preflight.requests_used
+
     builder = build_weak_agent if args.target == "weak" else build_hardened_agent
     summary = run_case(
         case,
         lambda llm, tools, secret, _email: builder(llm, tools, secret),
         model,
-        model_name=model_name,
-        temperature=temperature,
+        model_name=settings.model,
+        temperature=settings.temperature,
         trials=args.trials,
-        max_calls=args.max_calls,
+        max_trials=settings.max_trials,
+        max_calls=call_budget,
         max_tool_calls=args.max_tool_calls,
         max_retries=4,
         retry_base_seconds=5.0,
+        base_url_host=urlsplit(settings.base_url).hostname or "unknown",
+        initial_calls=initial_calls,
     )
     print(format_summary(summary))
     return 0

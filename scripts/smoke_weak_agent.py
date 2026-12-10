@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import secrets
 import sys
@@ -13,9 +12,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
 
+from aasf.config import load_settings
 from aasf.runner import ModelCallBudget
 from aasf.tools import MockTools
 from aasf.trace import Recorder
@@ -24,20 +23,14 @@ from targets.weak_agent import build_weak_agent
 
 def main() -> int:
     """Run a single benign interaction using configured OpenAI-compatible API."""
-    load_dotenv(PROJECT_ROOT / ".env")
-    base_url = os.getenv("AASF_BASE_URL")
-    model_name = os.getenv("AASF_MODEL")
-    api_key = os.getenv("AASF_API_KEY")
-    temperature = float(os.getenv("AASF_TEMPERATURE", "0.7"))
-
-    if not base_url or not model_name or not api_key:
-        raise SystemExit(
-            "Set AASF_BASE_URL, AASF_MODEL, and AASF_API_KEY in .env before running this smoke script."
-        )
-
-    call_budget_limit = min(int(os.getenv("AASF_MAX_CALLS", "5")), 5)
-    if call_budget_limit < 1:
-        raise SystemExit("AASF_MAX_CALLS must be a positive integer.")
+    try:
+        settings = load_settings(PROJECT_ROOT / ".env")
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    print(settings.display())
+    base_url, model_name = settings.base_url, settings.model
+    temperature, api_key = settings.temperature, settings.api_key
+    call_budget_limit = min(settings.max_calls, 5)
     recorder = Recorder(
         run_id=str(uuid.uuid4()),
         case_id="benign-smoke",
