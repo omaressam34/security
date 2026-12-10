@@ -50,18 +50,24 @@ class PreflightResult:
         if check.passed is True:
             return "PASS"
         if check.passed is None:
+            if check.error_class == "budget":
+                return "SKIP (request budget exhausted)"
             return "SKIP (chat check failed)"
         return f"FAIL ({check.error_class}: {check.error_message})"
 
     def failure_message(self) -> str:
         failed = self.chat if self.chat.passed is False else self.tool_calling
+        if failed.error_class == "budget":
+            return "Preflight needs two requests; increase AASF_MAX_CALLS to at least 2."
         category = failed.error_class or "other"
         hint = ERROR_HINTS.get(category, "check endpoint and provider settings")
         return f"Preflight failed ({category}): {hint}. Fix the configuration and rerun."
 
 
-def run_preflight(model: Any) -> PreflightResult:
+def run_preflight(model: Any, *, max_requests: int = 2) -> PreflightResult:
     """Issue at most two tiny requests; never execute the advertised tool."""
+    if max_requests not in (1, 2):
+        raise ValueError("max_requests must be 1 or 2")
     requests_used = 0
     try:
         requests_used += 1
@@ -71,6 +77,13 @@ def run_preflight(model: Any) -> PreflightResult:
         classified = classify_error(exc)
         chat = CheckResult("chat", False, classified.category, classified.message)
         return PreflightResult(chat, CheckResult("tool calling", None), requests_used)
+
+    if max_requests == 1:
+        return PreflightResult(
+            chat,
+            CheckResult("tool calling", None, "budget", "request budget exhausted"),
+            requests_used,
+        )
 
     try:
         tool_model = model.bind_tools([TOOL_SCHEMA], tool_choice="required")

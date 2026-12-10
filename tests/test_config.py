@@ -80,5 +80,7 @@ def test_provider_defaults_warn_when_used(tmp_path, monkeypatch) -> None:
         settings = load_settings(tmp_path / "missing.env")
 
     assert settings.model == "gpt-4o-mini"
+    assert settings.max_trials == 10
+    assert settings.max_calls == 300
     assert len(warnings_seen) == 2
     assert all("AASF_" in str(item.message) for item in warnings_seen)
