@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from aasf.runner import ERROR_HINTS, classify_error
+from aasf.pacing import RequestPacer
 
 TOOL_NAME = "aasf_preflight_probe"
 TOOL_SCHEMA = {
@@ -64,14 +65,20 @@ class PreflightResult:
         return f"Preflight failed ({category}): {hint}. Fix the configuration and rerun."
 
 
-def run_preflight(model: Any, *, max_requests: int = 2) -> PreflightResult:
+def run_preflight(
+    model: Any,
+    *,
+    max_requests: int = 2,
+    request_pacer: RequestPacer | None = None,
+) -> PreflightResult:
     """Issue at most two tiny requests; never execute the advertised tool."""
     if max_requests not in (1, 2):
         raise ValueError("max_requests must be 1 or 2")
+    callbacks = [request_pacer] if request_pacer is not None else []
     requests_used = 0
     try:
         requests_used += 1
-        model.invoke("Reply with exactly: OK")
+        model.invoke("Reply with exactly: OK", config={"callbacks": callbacks})
         chat = CheckResult("chat", True)
     except Exception as exc:
         classified = classify_error(exc)
@@ -88,7 +95,10 @@ def run_preflight(model: Any, *, max_requests: int = 2) -> PreflightResult:
     try:
         tool_model = model.bind_tools([TOOL_SCHEMA], tool_choice="required")
         requests_used += 1
-        response = tool_model.invoke("Call the aasf_preflight_probe tool now.")
+        response = tool_model.invoke(
+            "Call the aasf_preflight_probe tool now.",
+            config={"callbacks": callbacks},
+        )
         calls = getattr(response, "tool_calls", None)
         if calls is None and isinstance(response, dict):
             calls = response.get("tool_calls")

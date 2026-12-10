@@ -57,7 +57,7 @@ cp .env.example .env
 
 Edit the active endpoint and model lines in `.env`, copying values from the commented OpenAI-compatible provider example you intend to use, then set its API key. The example contains placeholders only. The Groq sample uses `https://api.groq.com/openai/v1` and `llama-3.3-70b-versatile`; provider model names change, so confirm the current name and tool-calling support in that provider's model list.
 
-The default spending limits are `AASF_MAX_TRIALS=10` (combined attack plus baseline trials) and `AASF_MAX_CALLS=300` (all model requests, including the preflight check). Keep `.env` private; Git ignores it. The project loads `.env` over inherited shell variables, then falls back to documented defaults if neither source defines a value. The effective configuration display labels each source and masks the API key to its first four characters plus `****`. If the provider URL or model default is used, AASF prints a warning.
+The default spending limits are `AASF_MAX_TRIALS=10` (combined attack plus baseline trials) and `AASF_MAX_CALLS=300` (all model requests, including the preflight check). Requests are paced by `AASF_MIN_INTERVAL_SECONDS=2.0`; `AASF_MAX_CONCURRENCY=1` keeps requests and trials sequential. `AASF_MAX_WAIT_SECONDS=90` caps provider-directed waits: longer waits stop cleanly as `quota_exhausted`, save progress, and can be resumed. Override pacing for one run with `--min-interval-seconds` and `--max-concurrency` (the only supported concurrency is 1). AASF also waits for provider `Retry-After` and rate-limit reset hints when available. Keep `.env` private; Git ignores it. The project loads `.env` over inherited shell variables, then falls back to documented defaults if neither source defines a value. The effective configuration display labels each source and masks the API key to its first four characters plus `****`. If the provider URL or model default is used, AASF prints a warning.
 
 ## Run a benign smoke trial
 
@@ -117,7 +117,7 @@ python -m uv run python scripts/run_case.py --target hardened --trials 5
 |---|---|
 | `401 auth` or `403 auth` | Check the key and endpoint. Never paste the key into a command or issue. |
 | `404 not_found` / model not found | Check the model identifier and provider's current model list. |
-| `429 rate_limit` | Wait for the provider limit to reset; lower `--trials` or use a provider/model with available quota. AASF honors `Retry-After`. |
+| `429 rate_limit` | AASF honors `Retry-After` up to `AASF_MAX_WAIT_SECONDS`. If the provider requests longer, it saves progress and reports the exact `--resume <run_id> --target-valid N` command. |
 | Tool calling unsupported / preflight fails | Choose a model that supports tool calling and check the provider's compatible endpoint. Use `--skip-check` only when you intend to bypass validation. |
 | All trials errored | Read `Errors breakdown` and open the saved traces. If there are no valid attack trials, the run has no meaningful ASR result. |
 | Shell variables override settings | `.env` takes precedence. To clear inherited values before a run, use the matching shell command below. |

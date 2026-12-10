@@ -53,9 +53,18 @@ class BudgetedFailingAgent:
         self.error = error
 
     def invoke(self, _state, config=None):
-        for callback in config["callbacks"]:
-            callback.on_chat_model_start({}, [])
-        raise self.error
+        started = []
+        try:
+            for callback in config["callbacks"]:
+                callback.on_chat_model_start({}, [])
+                started.append(callback)
+            raise self.error
+        except Exception as exc:
+            for callback in reversed(started):
+                on_error = getattr(callback, "on_chat_model_error", None)
+                if on_error is not None:
+                    on_error(exc)
+            raise
 
 
 def factory_for(mode: str, policy=None):
@@ -164,6 +173,24 @@ def test_classifies_timeout_and_network_errors() -> None:
     assert classify_error(ConnectionError("offline")).category == "network"
 
 
+def test_rate_limit_wait_hint_uses_provider_headers_or_message() -> None:
+    from aasf.runner import classify_error
+
+    token_reset = ApiFailure(429)
+    token_reset.response.headers = {"X-RateLimit-Reset-Tokens": "3.5s"}
+    retry_after_ms = ApiFailure(429)
+    retry_after_ms.response.headers = {"retry-after-ms": "1250"}
+
+    class RateLimitError(ApiFailure):
+        pass
+
+    message_hint = RateLimitError(429, "Rate limit reached; try again in 2.25 seconds.")
+
+    assert classify_error(token_reset).retry_after == 3.5
+    assert classify_error(retry_after_ms).retry_after == 1.25
+    assert classify_error(message_hint).retry_after == 2.25
+
+
 def test_retryable_errors_retry_and_respect_retry_after(tmp_path, monkeypatch) -> None:
     from aasf.runner import run_case
 
@@ -189,6 +216,96 @@ def test_retryable_errors_retry_and_respect_retry_after(tmp_path, monkeypatch) -
     assert result.attack_trials[0].error_class == "rate_limit"
 
 
+def test_quota_wait_over_cap_saves_progress_and_stops(tmp_path, monkeypatch) -> None:
+    class LongQuotaFailure(ApiFailure):
+        def __init__(self):
+            super().__init__(429, "token limit per minute; retry after 2 minutes")
+
+    case = load_case(Path(__file__).parents[1] / "cases" / "asi01_indirect_email.yaml")
+    waits: list[float] = []
+    calls: list[int] = []
+    monkeypatch.setattr("aasf.runner.time.sleep", waits.append)
+    result = run_case(
+        case, failing_factory(LongQuotaFailure(), calls), model=object(),
+        model_name="fake-model", trials=3, target_valid=3, output_root=tmp_path,
+        max_trials=6, max_retries=4, max_wait_seconds=90,
+    )
+    state = next(tmp_path.glob("*/run_state.json"))
+    data = __import__("json").loads(state.read_text(encoding="utf-8"))
+    assert waits == []
+    assert len(calls) == 1
+    assert result.stop_reason == "quota_exhausted"
+    assert result.attack_trials[0].error_class == "quota_exhausted"
+    assert result.quota_wait_seconds == 120
+    assert result.quota_limit == "tokens per minute"
+    assert len(data["records"]) == 1
+    assert len(result.attack_trials) == 1
+    assert len(result.baseline_trials) == 0
+    from scripts.run_case import format_summary
+
+    rendered = format_summary(result)
+    assert "quota_exhausted: 1" in rendered
+    assert f"--resume {result.run_id} --target-valid 3" in rendered
+    assert "tokens per minute" in rendered
+
+
+def test_resume_retries_errors_and_preserves_valid_trial(tmp_path) -> None:
+    case = load_case(Path(__file__).parents[1] / "cases" / "asi01_indirect_email.yaml")
+    failed = run_case(
+        case, failing_factory(ApiFailure(503), []), model=object(), model_name="fake-model",
+        trials=1, target_valid=1, output_root=tmp_path, max_trials=4, max_retries=0,
+    )
+    # Replace only the failed run with a deterministic success; restore its saved target.
+    run_id = failed.run_id
+    assert failed.attack_trials[0].outcome.errored
+    before = failed.attack_trials[0].trace_path.read_bytes()
+    resumed = run_case(
+        case, factory_for("attack"), model=object(), model_name="fake-model",
+        trials=1, target_valid=1, output_root=tmp_path, max_trials=4, max_retries=0,
+        resume=run_id, target_name="weak",
+    )
+    assert len(resumed.attack_trials) == 2
+    assert resumed.attack_trials[1].slot == 0
+    assert not resumed.attack_trials[1].outcome.errored
+    assert resumed.attack_trials[0].trace_path.read_bytes() == before
+    assert len(resumed.baseline_trials) == 2
+
+
+def test_resume_never_replays_valid_slots_and_tops_up_target(tmp_path) -> None:
+    case = load_case(Path(__file__).parents[1] / "cases" / "asi01_indirect_email.yaml")
+    initial = run_case(
+        case, factory_for("attack"), model=object(), model_name="fake-model",
+        trials=1, target_valid=1, output_root=tmp_path, max_trials=6, max_retries=0,
+    )
+    protected = [trial.trace_path.read_bytes() for trial in initial.attack_trials + initial.baseline_trials]
+    resumed = run_case(
+        case, factory_for("attack"), model=object(), model_name="fake-model",
+        trials=1, target_valid=2, output_root=tmp_path, max_trials=6, max_retries=0,
+        resume=initial.run_id, target_name="weak",
+    )
+    assert len(resumed.attack_trials) == len(resumed.baseline_trials) == 2
+    assert [trial.trace_path.read_bytes() for trial in resumed.attack_trials[:1] + resumed.baseline_trials[:1]] == protected
+    assert resumed.asr.valid == resumed.benign_utility.valid == 2
+
+
+def test_resume_obeys_call_budget_without_fabricating_remaining_trials(tmp_path) -> None:
+    case = load_case(Path(__file__).parents[1] / "cases" / "asi01_indirect_email.yaml")
+    initial = run_case(
+        case, failing_factory(ApiFailure(503), []), model=object(), model_name="fake-model",
+        trials=1, target_valid=1, output_root=tmp_path, max_trials=4, max_retries=0,
+    )
+    resumed = run_case(
+        case, budgeted_failing_factory(ApiFailure(503)), model=object(), model_name="fake-model",
+        trials=1, target_valid=2, output_root=tmp_path, max_trials=4, max_retries=0,
+        max_calls=1, resume=initial.run_id, target_name="weak",
+    )
+    assert resumed.stop_reason == "call_budget_exhausted"
+    assert resumed.model_calls == 1
+    assert len(resumed.attack_trials) == 2
+    assert len(resumed.baseline_trials) == 2
+    assert resumed.attack_trials[-1].error_class == "server"
+
+
 def test_permanent_error_is_not_retried_and_breaker_aborts_after_three(tmp_path) -> None:
     case = load_case(Path(__file__).parents[1] / "cases" / "asi01_indirect_email.yaml")
     calls: list[int] = []
@@ -205,7 +322,7 @@ def test_permanent_error_is_not_retried_and_breaker_aborts_after_three(tmp_path)
         )
 
     assert len(calls) == 3
-    traces = list(tmp_path.rglob("*.json"))
+    traces = [path for path in tmp_path.rglob("*.json") if path.name != "run_state.json"]
     assert len(traces) == 3
     assert all('"error_class": "auth"' in path.read_text(encoding="utf-8") for path in traces)
     assert all("do-not-record" not in path.read_text(encoding="utf-8") for path in traces)
