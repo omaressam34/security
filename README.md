@@ -63,7 +63,7 @@ AASF_MAX_TRIALS=40
 AASF_MAX_CALLS=200
 ```
 
-Keep `.env` private. It is excluded from Git. Use an endpoint and model that support tool calling; model names and endpoint paths depend on your provider.
+Keep `.env` private. It is excluded from Git. The project loads it with precedence over inherited shell variables, so the values printed in the `Effective config` block match the project file when the same setting is present in both places. Unset a value in `.env` to use its shell value; unset it in both places to use a documented default (the provider URL and model defaults produce a warning). API keys are displayed only as the first four characters followed by `****`. Use an endpoint and model that support tool calling; model names and endpoint paths depend on your provider.
 
 ## Run a benign smoke trial
 

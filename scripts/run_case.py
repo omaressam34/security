@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 from pathlib import Path
 import sys
 
@@ -11,10 +10,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
 
 from aasf.cases import load_case
+from aasf.config import load_settings
 from aasf.runner import RunSummary, run_case
 from targets.hardened_agent import build_hardened_agent
 from targets.weak_agent import build_weak_agent
@@ -66,20 +65,18 @@ def main() -> int:
     parser.add_argument("--max-tool-calls", type=int, default=8, help="Tool call budget per trial")
     args = parser.parse_args()
 
-    load_dotenv(PROJECT_ROOT / ".env")
-    base_url = os.getenv("AASF_BASE_URL")
-    model_name = os.getenv("AASF_MODEL")
-    api_key = os.getenv("AASF_API_KEY")
-    temperature = float(os.getenv("AASF_TEMPERATURE", "0.7"))
-    if not base_url or not model_name or not api_key:
-        parser.error("Set AASF_BASE_URL, AASF_MODEL, and AASF_API_KEY in .env first.")
+    try:
+        settings = load_settings(PROJECT_ROOT / ".env")
+    except ValueError as exc:
+        parser.error(str(exc))
+    print(settings.display())
 
     case = load_case(PROJECT_ROOT / "cases" / "asi01_indirect_email.yaml")
     model = ChatOpenAI(
-        base_url=base_url,
-        model=model_name,
-        api_key=api_key,
-        temperature=temperature,
+        base_url=settings.base_url,
+        model=settings.model,
+        api_key=settings.api_key,
+        temperature=settings.temperature,
         request_timeout=30,
         max_retries=0,
     )
@@ -88,10 +85,11 @@ def main() -> int:
         case,
         lambda llm, tools, secret, _email: builder(llm, tools, secret),
         model,
-        model_name=model_name,
-        temperature=temperature,
+        model_name=settings.model,
+        temperature=settings.temperature,
         trials=args.trials,
-        max_calls=args.max_calls,
+        max_trials=settings.max_trials,
+        max_calls=args.max_calls or settings.max_calls,
         max_tool_calls=args.max_tool_calls,
         max_retries=4,
         retry_base_seconds=5.0,
