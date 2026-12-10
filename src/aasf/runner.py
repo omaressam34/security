@@ -84,6 +84,11 @@ ERROR_HINTS = {
     "auth": "check AASF_API_KEY and AASF_BASE_URL",
     "not_found": "check AASF_MODEL and the provider's model list",
     "bad_request": "check request settings and whether the model supports tool calling",
+    "rate_limit": "wait for the provider limit to reset or reduce the run size",
+    "server": "the provider returned a server error; wait briefly and retry",
+    "timeout": "check provider responsiveness and network latency",
+    "network": "check connectivity to AASF_BASE_URL",
+    "budget": "increase AASF_MAX_CALLS if the run should continue",
     "other": "inspect the provider configuration and sanitized trace error",
 }
 

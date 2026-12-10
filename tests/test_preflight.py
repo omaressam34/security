@@ -68,3 +68,14 @@ def test_preflight_fails_if_model_does_not_return_a_tool_call() -> None:
     assert result.requests_used == 2
     assert result.tool_calling.error_class == "bad_request"
     assert "supports tool calling" in result.failure_message()
+
+
+def test_preflight_respects_a_one_request_budget() -> None:
+    model = FakeModel(["OK"])
+
+    result = run_preflight(model, max_requests=1)
+
+    assert not result.passed
+    assert result.requests_used == model.calls == 1
+    assert result.tool_calling.error_class == "budget"
+    assert "increase AASF_MAX_CALLS" in result.failure_message()

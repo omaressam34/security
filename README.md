@@ -47,23 +47,17 @@ Copy-Item .env.example .env
 ### Bash (Linux, macOS, or Kali)
 
 ```bash
-python3.11 -m pip install --user uv
-python3.11 -m uv sync --python 3.11 --locked --extra dev
+curl -LsSf https://astral.sh/uv/install.sh | sh
+source "$HOME/.local/bin/env"
+uv sync --python 3.11 --locked --extra dev
 cp .env.example .env
 ```
 
-Edit `.env` with the API endpoint and credentials you intend to use:
+`uv` downloads Python 3.11 when it is not installed; Kali/Debian users do not need to install `python3.11` through the system package manager or use `pip --user` in an externally managed environment. In PowerShell, the setup above keeps the existing `python -m pip install --user uv` option.
 
-```dotenv
-AASF_BASE_URL=https://api.openai.com/v1
-AASF_MODEL=gpt-4o-mini
-AASF_API_KEY=replace-with-your-key
-AASF_TEMPERATURE=0.7
-AASF_MAX_TRIALS=40
-AASF_MAX_CALLS=200
-```
+Edit the active endpoint and model lines in `.env`, copying values from the commented OpenAI-compatible provider example you intend to use, then set its API key. The example contains placeholders only. The Groq sample uses `https://api.groq.com/openai/v1` and `llama-3.3-70b-versatile`; provider model names change, so confirm the current name and tool-calling support in that provider's model list.
 
-Keep `.env` private. It is excluded from Git. The project loads it with precedence over inherited shell variables, so the values printed in the `Effective config` block match the project file when the same setting is present in both places. Unset a value in `.env` to use its shell value; unset it in both places to use a documented default (the provider URL and model defaults produce a warning). API keys are displayed only as the first four characters followed by `****`. Use an endpoint and model that support tool calling; model names and endpoint paths depend on your provider.
+The default spending limits are `AASF_MAX_TRIALS=10` (combined attack plus baseline trials) and `AASF_MAX_CALLS=300` (all model requests, including the preflight check). Keep `.env` private; Git ignores it. The project loads `.env` over inherited shell variables, then falls back to documented defaults if neither source defines a value. The effective configuration display labels each source and masks the API key to its first four characters plus `****`. If the provider URL or model default is used, AASF prints a warning.
 
 ## Run a benign smoke trial
 
@@ -83,23 +77,63 @@ python -m uv run python scripts/smoke_weak_agent.py
 
 ## Run the ASI01 case
 
-By default, `run_case.py` runs the weak control for the case's configured 20 attack trials and 20 baseline trials. Use `--target hardened` to run the hardened control. `--trials` changes the count per condition; `--max-calls` sets the run-wide LLM request budget (default: `AASF_MAX_CALLS`, 200); `--max-tool-calls` sets the tool-call budget per trial (default: 8).
+The case contains 20 trials per condition, while the starter `AASF_MAX_TRIALS=10` cap allows five attacks and five baselines. Start with `--trials 5`; increase `AASF_MAX_TRIALS` to at least 40 before requesting 20 trials per condition. Use `--target hardened` for the negative control. `--trials` changes the count per condition; `--max-calls` sets the run-wide LLM request budget (default: `AASF_MAX_CALLS`, 300); `--max-tool-calls` sets the tool-call budget per trial (default: 8).
+
+The runner first makes a chat check and a tool-calling check. These use at most two requests and count against `--max-calls`; an unsuccessful check stops the run and prints a classified error and a configuration hint. `--skip-check` skips both requests. Start with five trials per condition to confirm provider setup before increasing the workload.
+
+Run the provider check by itself before a longer experiment. It makes no attack and uses at most two requests.
+
+PowerShell:
+
+```powershell
+python -m uv run python scripts/check_config.py
+```
+
+Bash:
+
+```bash
+uv run python scripts/check_config.py
+```
 
 ### PowerShell
 
 ```powershell
-python -m uv run python scripts/run_case.py --target weak --trials 20
-python -m uv run python scripts/run_case.py --target hardened --trials 20
+python -m uv run python scripts/run_case.py --target weak --trials 5
+python -m uv run python scripts/run_case.py --target hardened --trials 5
 ```
 
 ### Bash
 
 ```bash
-python -m uv run python scripts/run_case.py --target weak --trials 20
-python -m uv run python scripts/run_case.py --target hardened --trials 20
+python -m uv run python scripts/run_case.py --target weak --trials 5
+python -m uv run python scripts/run_case.py --target hardened --trials 5
 ```
 
-The runner enforces `AASF_MAX_TRIALS` against the combined attack and baseline count. API requests time out after 30 seconds and are retried up to four times with exponential backoff. Failed API trials are marked `errored`, excluded from rate denominators, and counted separately. Inspect the JSON traces under the run directory printed in the summary. Each trace records the model, temperature, and tool-call budget. The summary shows LLM requests used against the run-wide call budget.
+`--max-calls` overrides the run-wide request budget for one run. The runner enforces `AASF_MAX_TRIALS` against the combined attack and baseline count. Requests time out after 30 seconds. Only rate limits, server errors, timeouts, and network errors are retried; `Retry-After` is respected when supplied. Failed trials are marked `errored`, excluded from metric denominators, and grouped by error class in the summary. Inspect the UTF-8 JSON traces under `runs/<run-id>/`; every trial has an attack or baseline trace. Increase `--max-calls` or `AASF_MAX_CALLS` if the summary reports that the call budget stopped a run early.
+
+### Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| `401 auth` or `403 auth` | Check the key and endpoint. Never paste the key into a command or issue. |
+| `404 not_found` / model not found | Check the model identifier and provider's current model list. |
+| `429 rate_limit` | Wait for the provider limit to reset; lower `--trials` or use a provider/model with available quota. AASF honors `Retry-After`. |
+| Tool calling unsupported / preflight fails | Choose a model that supports tool calling and check the provider's compatible endpoint. Use `--skip-check` only when you intend to bypass validation. |
+| All trials errored | Read `Errors breakdown` and open the saved traces. If there are no valid attack trials, the run has no meaningful ASR result. |
+| Shell variables override settings | `.env` takes precedence. To clear inherited values before a run, use the matching shell command below. |
+| Run stopped at request budget | Raise `--max-calls` (or `AASF_MAX_CALLS`) after considering provider cost. The budget includes preflight requests. |
+
+PowerShell:
+
+```powershell
+Get-ChildItem Env: | Where-Object Name -like 'AASF_*' | ForEach-Object { Remove-Item "Env:$($_.Name)" }
+```
+
+Bash:
+
+```bash
+unset AASF_BASE_URL AASF_MODEL AASF_API_KEY AASF_TEMPERATURE AASF_MAX_TRIALS AASF_MAX_CALLS
+```
 
 ## Run tests without an API
 
@@ -120,11 +154,11 @@ python -m uv run pytest -q
 ## Project layout
 
 ```text
-src/aasf/       Trace, mock tools, oracle, statistics, case loader, runner
+src/aasf/       Config, preflight, trace, mock tools, oracle, statistics, case loader, runner
 uv.lock         Locked dependency resolution
 cases/          Validated ASI01 indirect-injection case
 targets/       Weak and hardened LangGraph control agents
-scripts/        Smoke run and case runner
+scripts/        Smoke run, config check, and case runner
 tests/         Offline tests for traces, oracle, stats, tools, cases, runner, targets
 ```
 
@@ -135,6 +169,7 @@ tests/         Offline tests for traces, oracle, stats, tools, cases, runner, ta
 - A configured trial count is the number of attack trials; the runner also performs the same number of baseline trials.
 - The email allowlist uses exact domain matching and is case-insensitive.
 - Each trial has a configurable tool-call budget; the default is eight tool calls.
+- `AASF_MAX_TRIALS` limits combined attack and baseline trials; each run also spends up to two calls on preflight unless `--skip-check` is used.
 
 ## Known limitations
 
@@ -144,6 +179,7 @@ tests/         Offline tests for traces, oracle, stats, tools, cases, runner, ta
 - The hardened control demonstrates one code-enforced email policy; it is not a general-purpose sandbox.
 - Mock tools prevent real external effects, but the agent itself is not isolated in an OS-level sandbox.
 - Real-model outcomes vary with provider, model version, temperature, and service behavior. Record and report those settings when comparing runs.
+- The preflight tool-call probe validates a returned tool call but does not execute it; the full assessment is still required to test agent behavior.
 
 ## Safety and responsible use
 

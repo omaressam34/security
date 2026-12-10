@@ -13,8 +13,8 @@ DEFAULTS = {
     "AASF_BASE_URL": "https://api.openai.com/v1",
     "AASF_MODEL": "gpt-4o-mini",
     "AASF_TEMPERATURE": "0.7",
-    "AASF_MAX_TRIALS": "40",
-    "AASF_MAX_CALLS": "200",
+    "AASF_MAX_TRIALS": "10",
+    "AASF_MAX_CALLS": "300",
 }
 
 
@@ -27,8 +27,8 @@ class Settings(BaseModel):
     model: str
     api_key: str = Field(repr=False)
     temperature: float = 0.7
-    max_trials: int = 40
-    max_calls: int = 200
+    max_trials: int = 10
+    max_calls: int = 300
     sources: dict[str, str]
 
     @field_validator("base_url", "model", "api_key")
