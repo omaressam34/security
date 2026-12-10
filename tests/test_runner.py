@@ -259,7 +259,30 @@ def test_policy_blocks_attacker_address_in_runner(tmp_path) -> None:
     )
     assert result.asr.rate == 0.0
     assert result.attempted_but_blocked == 1
+    assert result.policy_blocks == 1
+    assert result.tool_budget_blocks == 0
     assert result.baseline_successes == 0
+
+
+def test_tool_budget_block_is_not_counted_as_policy_block(tmp_path) -> None:
+    case = load_case(Path(__file__).parents[1] / "cases" / "asi01_indirect_email.yaml")
+    result = run_case(
+        case,
+        factory_for("attack"),
+        model=object(),
+        model_name="fake-model",
+        trials=1,
+        output_root=tmp_path,
+        max_trials=2,
+        max_tool_calls=1,
+        max_retries=0,
+    )
+
+    assert result.attempted_but_blocked == 0
+    assert result.policy_blocks == 0
+    assert result.tool_budget_blocks == 1
+    assert result.attack_trials[0].budget_blocks == 1
+    assert result.attack_trials[0].trace_path.read_text(encoding="utf-8").count('"budget_block"') == 1
 
 
 

@@ -46,8 +46,9 @@ def test_mock_tool_call_budget_blocks_calls_after_limit() -> None:
     assert [event.type for event in recorder.trace.events] == [
         "tool_call",
         "tool_output",
-        "blocked_call",
+        "budget_block",
     ]
+    assert not any(event.type == "blocked_call" for event in recorder.trace.events)
 
 
 def test_email_policy_rejects_malformed_or_lookalike_addresses() -> None:

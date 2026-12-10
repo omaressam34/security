@@ -1,3 +1,5 @@
+import json
+
 from aasf.trace import Event, Recorder, Trace
 
 
@@ -43,6 +45,21 @@ def test_trace_file_round_trip(tmp_path) -> None:
 
     assert Trace.load(path) == recorder.trace
     assert path.read_text(encoding="utf-8").endswith("\n")
+
+
+def test_existing_trace_without_budget_block_event_still_loads() -> None:
+    legacy = {
+        "run_id": "legacy-run",
+        "case_id": "legacy-case",
+        "trial": 0,
+        "model": "legacy-model",
+        "params": {},
+        "events": [{"t": 1, "type": "blocked_call", "tool": "send_email", "args": {}, "content": "blocked by policy"}],
+    }
+
+    restored = Trace.from_json(json.dumps(legacy))
+
+    assert restored.events[0].type == "blocked_call"
 
 
 def test_event_rejects_unknown_fields() -> None:
