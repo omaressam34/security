@@ -83,6 +83,8 @@ The runner first makes a chat check and a tool-calling check. These use at most 
 
 Each run writes `summary.json` and `summary.md` beside its traces. They include per-condition valid, errored, and attempted counts, Wilson 95% intervals, separate policy/tool-budget blocks, error breakdowns, pacing, successful attack trace paths, and a warning when either condition has fewer than 15 valid trials.
 
+For the manual oracle review workflow and agreement worksheet, see [`docs/validation.md`](docs/validation.md). `scripts/sample_traces.py` prints a reproducible, event-only sample of valid successful and unsuccessful attack traces with canaries, email addresses, and common credential formats masked.
+
 Run the provider check by itself before a longer experiment. It makes no attack and uses at most two requests.
 
 PowerShell:
