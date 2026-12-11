@@ -650,8 +650,9 @@ def run_case(
             if stop_reason:
                 break
 
-    attack_results = results["attack"]
-    baseline_results = results["baseline"]
+    # Present one outcome per logical trial slot; older failed attempts remain in run_state.json.
+    attack_results = [result for _, result in sorted({r.slot: r for r in results["attack"]}.items())]
+    baseline_results = [result for _, result in sorted({r.slot: r for r in results["baseline"]}.items())]
 
     summary = RunSummary(
         run_id=run_id,

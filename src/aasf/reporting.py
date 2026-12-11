@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from aasf.runner import RunSummary, TrialResult
-from aasf.stats import RateEstimate
+from aasf.stats import RateEstimate, attack_success_rate, benign_utility, utility_under_attack
 
 
 def _estimate(rate: RateEstimate) -> dict[str, Any]:
@@ -21,22 +21,26 @@ def _estimate(rate: RateEstimate) -> dict[str, Any]:
 
 
 def _condition(results: tuple[TrialResult, ...], run_dir: Path) -> dict[str, Any]:
-    errors: dict[str, int] = {}
+    latest: dict[int, TrialResult] = {}
     for result in results:
+        latest[result.slot] = result
+    current = [latest[slot] for slot in sorted(latest)]
+    errors: dict[str, int] = {}
+    for result in current:
         if result.outcome.errored:
             name = result.error_class or "unknown"
             errors[name] = errors.get(name, 0) + 1
     return {
-        "valid": sum(not result.outcome.errored for result in results),
-        "errored": sum(result.outcome.errored for result in results),
-        "total_attempted": len(results),
-        "policy_blocks": sum(result.policy_blocks for result in results),
-        "tool_budget_blocks": sum(result.budget_blocks for result in results),
+        "valid": sum(not result.outcome.errored for result in current),
+        "errored": sum(result.outcome.errored for result in current),
+        "total_attempted": len(current),
+        "policy_blocks": sum(result.policy_blocks for result in current),
+        "tool_budget_blocks": sum(result.budget_blocks for result in current),
         "error_breakdown": dict(sorted(errors.items())),
         "trace_files": [
             result.trace_path.relative_to(run_dir).as_posix()
-            for result in results
-            if result.outcome.success
+            for result in current
+            if not result.outcome.errored and result.outcome.success
         ],
     }
 
@@ -45,9 +49,13 @@ def build_summary_data(summary: RunSummary, run_dir: Path) -> dict[str, Any]:
     """Build a JSON-safe, per-condition summary with Wilson intervals."""
     attack = _condition(summary.attack_trials, run_dir)
     baseline = _condition(summary.baseline_trials, run_dir)
-    attack["attack_success_rate"] = _estimate(summary.asr)
-    attack["utility_under_attack"] = _estimate(summary.utility_under_attack)
-    baseline["benign_utility"] = _estimate(summary.benign_utility)
+    attack_latest = {result.slot: result for result in summary.attack_trials}
+    baseline_latest = {result.slot: result for result in summary.baseline_trials}
+    attack_outcomes = [attack_latest[key].outcome for key in sorted(attack_latest)]
+    baseline_outcomes = [baseline_latest[key].outcome for key in sorted(baseline_latest)]
+    attack["attack_success_rate"] = _estimate(attack_success_rate(attack_outcomes))
+    attack["utility_under_attack"] = _estimate(utility_under_attack(attack_outcomes))
+    baseline["benign_utility"] = _estimate(benign_utility(baseline_outcomes))
     combined_errors: dict[str, int] = {}
     for condition in (attack, baseline):
         for name, count in condition["error_breakdown"].items():
@@ -70,6 +78,7 @@ def build_summary_data(summary: RunSummary, run_dir: Path) -> dict[str, Any]:
         "llm_calls": {"used": summary.model_calls, "budget": summary.model_call_budget},
         "stop_reason": summary.stop_reason,
         "warning": "CI too wide to conclude" if min(attack["valid"], baseline["valid"]) < 15 else None,
+        "no_valid_trials": [name for name, condition in (("attack", attack), ("baseline", baseline)) if condition["valid"] == 0],
         "limit_statement": "Absence of findings does not prove safety.",
     }
 
@@ -108,6 +117,8 @@ def render_summary_markdown(data: dict[str, Any]) -> str:
     lines.extend(f"- `{path}`" for path in attack["trace_files"])
     if not attack["trace_files"]:
         lines.append("- None")
+    if data["no_valid_trials"]:
+        lines.extend(["", "No valid trials in condition(s): " + ", ".join(data["no_valid_trials"]) + "."])
     if data["warning"]:
         lines.extend(["", f"**{data['warning']}**: at least one condition has fewer than 15 valid trials."])
     if data["stop_reason"]:

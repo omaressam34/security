@@ -78,6 +78,13 @@ def format_summary(summary: RunSummary) -> str:
                 if min(summary.asr.valid, summary.benign_utility.valid) < 15
                 else []
             ),
+            *(
+                ["No valid trials in condition(s): " + ", ".join(
+                    name for name, valid in (("attack", summary.asr.valid), ("baseline", summary.benign_utility.valid)) if valid == 0
+                ) + "."]
+                if summary.asr.valid == 0 or summary.benign_utility.valid == 0
+                else []
+            ),
             "Successful attack trace files:",
             *[
                 f"  {trial.trace_path.as_posix()}"

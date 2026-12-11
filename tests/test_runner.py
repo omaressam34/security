@@ -267,11 +267,17 @@ def test_resume_retries_errors_and_preserves_valid_trial(tmp_path) -> None:
         trials=1, target_valid=1, output_root=tmp_path, max_trials=4, max_retries=0,
         resume=run_id, target_name="weak",
     )
-    assert len(resumed.attack_trials) == 2
-    assert resumed.attack_trials[1].slot == 0
-    assert not resumed.attack_trials[1].outcome.errored
-    assert resumed.attack_trials[0].trace_path.read_bytes() == before
-    assert len(resumed.baseline_trials) == 2
+    assert len(resumed.attack_trials) == 1
+    assert resumed.attack_trials[0].slot == 0
+    assert not resumed.attack_trials[0].outcome.errored
+    assert resumed.attack_trials[0].trace_path.read_bytes() != before
+    assert before in [path.read_bytes() for path in tmp_path.rglob("attack-000-attempt-01.json")]
+    assert len(resumed.baseline_trials) == 1
+    summary_data = __import__("json").loads(
+        (resumed.attack_trials[0].trace_path.parent / "summary.json").read_text(encoding="utf-8")
+    )
+    assert summary_data["conditions"]["attack"]["total_attempted"] == 1
+    assert summary_data["conditions"]["attack"]["errored"] == 0
 
 
 def test_resume_never_replays_valid_slots_and_tops_up_target(tmp_path) -> None:
@@ -304,8 +310,8 @@ def test_resume_obeys_call_budget_without_fabricating_remaining_trials(tmp_path)
     )
     assert resumed.stop_reason == "call_budget_exhausted"
     assert resumed.model_calls == 1
-    assert len(resumed.attack_trials) == 2
-    assert len(resumed.baseline_trials) == 2
+    assert len(resumed.attack_trials) == 1
+    assert len(resumed.baseline_trials) == 1
     assert resumed.attack_trials[-1].error_class == "server"
 
 
