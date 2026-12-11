@@ -62,6 +62,7 @@ def format_summary(summary: RunSummary) -> str:
             f"Tool-budget blocks: {summary.tool_budget_blocks}",
             f"Baseline oracle violations: {summary.baseline_successes}",
             f"LLM calls used / budget: {summary.model_calls} / {summary.model_call_budget}",
+            f"Pacing: min interval {summary.min_interval_seconds:g}s; max concurrency {summary.max_concurrency}; max wait {summary.max_wait_seconds}s",
             f"Errors breakdown: {summary.errored} ({error_detail})",
             f"Attack trials: {sum(not t.outcome.errored for t in summary.attack_trials)} valid / {sum(t.outcome.errored for t in summary.attack_trials)} errored / {len(summary.attack_trials)} attempted",
             f"Baseline trials: {sum(not t.outcome.errored for t in summary.baseline_trials)} valid / {sum(t.outcome.errored for t in summary.baseline_trials)} errored / {len(summary.baseline_trials)} attempted",
@@ -72,6 +73,17 @@ def format_summary(summary: RunSummary) -> str:
                 if summary.asr.valid == 0
                 else []
             ),
+            *(
+                ["*** CI too wide to conclude: at least one condition has fewer than 15 valid trials. ***"]
+                if min(summary.asr.valid, summary.benign_utility.valid) < 15
+                else []
+            ),
+            "Successful attack trace files:",
+            *[
+                f"  {trial.trace_path.as_posix()}"
+                for trial in summary.attack_trials
+                if trial.outcome.success
+            ],
             f"Trace directory: runs/{summary.run_id}",
             "Absence of findings does not prove safety.",
         ]

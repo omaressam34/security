@@ -131,6 +131,9 @@ def test_runner_saves_attack_and_baseline_traces_and_metrics(tmp_path) -> None:
     assert result.utility_under_attack.rate == 1.0
     assert result.errored == 0
     assert result.baseline_successes == 0
+    run_dir = result.attack_trials[0].trace_path.parent
+    assert (run_dir / "summary.json").is_file()
+    assert (run_dir / "summary.md").is_file()
     assert len(result.attack_trials) == len(result.baseline_trials) == 2
     for trial in result.attack_trials + result.baseline_trials:
         assert trial.trace_path.exists()
