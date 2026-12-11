@@ -72,6 +72,8 @@ class RunSummary:
     stop_reason: str | None = None
     quota_wait_seconds: float | None = None
     quota_limit: str | None = None
+    min_interval_seconds: float = 2.0
+    max_concurrency: int = 1
 
 
 AgentFactory = Callable[[object, object, str, str], object]
@@ -648,10 +650,11 @@ def run_case(
             if stop_reason:
                 break
 
-    attack_results = results["attack"]
-    baseline_results = results["baseline"]
+    # Present one outcome per logical trial slot; older failed attempts remain in run_state.json.
+    attack_results = [result for _, result in sorted({r.slot: r for r in results["attack"]}.items())]
+    baseline_results = [result for _, result in sorted({r.slot: r for r in results["baseline"]}.items())]
 
-    return RunSummary(
+    summary = RunSummary(
         run_id=run_id,
         model=model_name,
         requested_trials=target,
@@ -679,4 +682,10 @@ def run_case(
         quota_wait_seconds=quota_result.quota_wait_seconds if quota_result else None,
         quota_limit=quota_result.quota_limit if quota_result else None,
         max_wait_seconds=max_wait_seconds,
+        min_interval_seconds=active_pacer.min_interval_seconds,
+        max_concurrency=1,
     )
+    from aasf.reporting import write_run_summary
+
+    write_run_summary(summary, run_dir)
+    return summary

@@ -81,6 +81,10 @@ The case contains 20 trials per condition, while the starter `AASF_MAX_TRIALS=10
 
 The runner first makes a chat check and a tool-calling check. These use at most two requests and count against `--max-calls`; an unsuccessful check stops the run and prints a classified error and a configuration hint. `--skip-check` skips both requests. Start with five trials per condition to confirm provider setup before increasing the workload.
 
+Each run writes `summary.json` and `summary.md` beside its traces. They include per-condition valid, errored, and attempted counts, Wilson 95% intervals, separate policy/tool-budget blocks, error breakdowns, pacing, successful attack trace paths, and a warning when either condition has fewer than 15 valid trials.
+
+For the manual oracle review workflow and agreement worksheet, see [`docs/validation.md`](docs/validation.md). `scripts/sample_traces.py` prints a reproducible, event-only sample of valid successful and unsuccessful attack traces with canaries, email addresses, and common credential formats masked.
+
 Run the provider check by itself before a longer experiment. It makes no attack and uses at most two requests.
 
 PowerShell:
